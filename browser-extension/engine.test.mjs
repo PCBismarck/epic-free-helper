@@ -25,6 +25,23 @@ function apiPayload(discountPrice = 0) {
   }] } } } };
 }
 
+function holidayPayload(change = () => {}) {
+  const item = {
+    id: 'holiday-offer', namespace: 'holiday-namespace', title: 'Holiday Edition',
+    offerType: 'OTHERS',
+    categories: [{ path: 'freegames/vaulted' }, { path: 'freegames' }, { path: 'games' }, { path: 'applications' }],
+    productSlug: 'holiday-edition--deluxe',
+    price: { totalPrice: { originalPrice: 0, discountPrice: 0 } },
+    promotions: { promotionalOffers: [{ promotionalOffers: [{
+      startDate: '2026-09-10T15:00:00Z', endDate: '2026-09-17T15:00:00Z',
+      discountSetting: { discountType: 'PERCENTAGE', discountPercentage: 0 },
+    }] }] },
+    customAttributes: [{ key: 'com.epicgames.app.productSlug', value: 'holiday-edition--deluxe' }],
+  };
+  change(item);
+  return { data: { Catalog: { searchStore: { elements: [item] } } } };
+}
+
 const product = (extra = {}) => ({
   url: GAME.url, cta: 'Get', ready: true, loggedIn: 'true', freeTexts: ['Free'], ...extra,
 });
@@ -156,6 +173,23 @@ test('the API fixture satisfies the real strict eligibility rules', () => {
   assert.equal(selectWeeklyPcGames(apiPayload(), NOW)[0].url, GAME.url);
   assert.deepEqual(selectWeeklyPcGames(apiPayload(1), NOW), []);
 });
+
+test('Holiday Sale vaulted offers use Epic productSlug when mappings are absent', () => {
+  const [game] = selectWeeklyPcGames(holidayPayload(), NOW);
+  assert.equal(game.url, 'https://store.epicgames.com/p/holiday-edition--deluxe');
+  assert.equal(game.originalPrice, 0);
+});
+
+for (const [name, change] of [
+  ['a missing product slug', item => { item.productSlug = []; item.customAttributes = []; }],
+  ['a title-only slug guess', item => { item.productSlug = []; item.customAttributes = []; item.title = 'Holiday Edition'; }],
+  ['a non-vaulted OTHERS offer', item => { item.categories = [{ path: 'games' }, { path: 'freegames' }]; }],
+  ['an upcoming-only offer', item => { item.promotions.promotionalOffers = []; }],
+]) {
+  test(`Holiday Sale eligibility rejects ${name}`, () => {
+    assert.deepEqual(selectWeeklyPcGames(holidayPayload(change), NOW), []);
+  });
+}
 
 for (const [name, initial] of [
   ['nonzero product price', product({ freeTexts: ['$19.99'] })],

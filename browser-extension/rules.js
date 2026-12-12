@@ -11,6 +11,31 @@ export function canonicalProductUrl(value) {
   } catch { return null; }
 }
 
+const validPageSlug = value => typeof value === 'string'
+  && /^[a-z0-9][a-z0-9-]*$/i.test(value.trim())
+  && !/(?:^|-)(?:ios|android|mobile)(?:-|$)/i.test(value.trim());
+
+function productHomeSlug(item) {
+  const mappings = [...(item?.catalogNs?.mappings || []), ...(item?.offerMappings || [])];
+  const mapped = mappings.find(mapping => mapping?.pageType === 'productHome'
+    && validPageSlug(mapping.pageSlug));
+  if (mapped) return mapped.pageSlug.trim();
+
+  // Holiday Sale vaulted offers currently omit catalog mappings. Their
+  // productSlug is still supplied by Epic and is the only safe fallback for
+  // constructing the product-home URL; a title-derived slug is never used.
+  const candidates = [];
+  const append = value => {
+    if (Array.isArray(value)) value.forEach(append);
+    else if (typeof value === 'string' && value.trim()) candidates.push(value.trim());
+  };
+  append(item?.productSlug);
+  for (const attribute of item?.customAttributes || []) {
+    if (attribute?.key === 'com.epicgames.app.productSlug') append(attribute.value);
+  }
+  return candidates.find(validPageSlug) || null;
+}
+
 export function selectWeeklyPcGames(payload, now = Date.now()) {
   const elements = payload?.data?.Catalog?.searchStore?.elements;
   if (!Array.isArray(elements) || !Number.isFinite(now)) throw new Error('invalid_promotions_response');
@@ -18,9 +43,14 @@ export function selectWeeklyPcGames(payload, now = Date.now()) {
   for (const item of elements) {
     const price = item?.price?.totalPrice;
     const categories = (item?.categories || []).map(c => c?.path).filter(x => typeof x === 'string');
-    if (item?.offerType !== 'BASE_GAME' || !categories.includes('games')
+    const isBaseGame = item?.offerType === 'BASE_GAME'
+      && Number.isFinite(price?.originalPrice) && price.originalPrice > 0;
+    const isHolidayVaultOffer = item?.offerType === 'OTHERS'
+      && categories.includes('freegames/vaulted')
+      && Number.isFinite(price?.originalPrice) && price.originalPrice >= 0;
+    if (!(isBaseGame || isHolidayVaultOffer) || !categories.includes('games')
         || !categories.includes('freegames') || categories.some(c => /mobile|android|ios|dlc|addons/i.test(c))
-        || !Number.isFinite(price?.originalPrice) || price.originalPrice <= 0 || price.discountPrice !== 0
+        || price.discountPrice !== 0
         || typeof item.id !== 'string' || !item.id || typeof item.namespace !== 'string' || !item.namespace
         || typeof item.title !== 'string' || !item.title.trim()) continue;
     const offers = (item.promotions?.promotionalOffers || []).flatMap(group => group?.promotionalOffers || []);
@@ -32,14 +62,9 @@ export function selectWeeklyPcGames(payload, now = Date.now()) {
         && Number.isFinite(start) && Number.isFinite(end) && start <= now && now < end;
     });
     if (!current) continue;
-    // Only product-home mappings are accepted. Do not guess from URL slugs,
-    // game IDs, collection links, or third-party discovery feeds.
-    const mappings = [...(item.catalogNs?.mappings || []), ...(item.offerMappings || [])];
-    const mapping = mappings.find(m => m?.pageType === 'productHome'
-      && /^[a-z0-9][a-z0-9-]*$/i.test(m.pageSlug || '')
-      && !/(?:^|-)(?:ios|android|mobile)(?:-|$)/i.test(m.pageSlug));
-    if (!mapping) continue;
-    const url = canonicalProductUrl(`https://store.epicgames.com/p/${mapping.pageSlug}`);
+    const pageSlug = productHomeSlug(item);
+    if (!pageSlug) continue;
+    const url = canonicalProductUrl(`https://store.epicgames.com/p/${pageSlug}`);
     if (!url) continue;
     const game = {
       title: item.title.trim(), url, id: item.id, namespace: item.namespace,
