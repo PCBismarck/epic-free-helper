@@ -75,6 +75,29 @@ test('captured Chinese free-checkout DOM proves the single offer without inventi
   assert.equal(page.clicks(), 1);
 });
 
+test('product JSON-LD supplies the real Holiday Sale checkout identity', t => {
+  const game = { ...GAME, title: 'Luftrausers' };
+  const markup = `<egs-navigation isloggedin="true"></egs-navigation><div>
+    <button data-testid="purchase-cta-button">Get</button><span data-testid="price">Free</span></div>
+    <script type="application/ld+json">${JSON.stringify({
+      '@type': 'Product', url: GAME.url, name: 'Luftrausers', sku: 'catalog-namespace:catalog-offer',
+    })}</script>`;
+  const page = fixture(t, { game, url: GAME.url, markup });
+  assert.deepEqual(page.inspect().productIdentity, {
+    namespace: 'catalog-namespace', offerId: 'catalog-offer',
+  });
+  const clicked = page.get();
+  assert.deepEqual(clicked.productIdentity, {
+    namespace: 'catalog-namespace', offerId: 'catalog-offer',
+  });
+  const bound = { ...game, checkoutNamespace: clicked.productIdentity.namespace,
+    checkoutOfferIds: [clicked.productIdentity.offerId] };
+  const order = { kind: 'free_checkout', matchesTitle: true, itemPriceText: '¥0.00',
+    hasFreeContent: true, totalText: '', checkoutUrl: `https://store.epicgames.com/checkout?locale=zh-CN#/free-checkout`,
+    identity: { namespace: 'catalog-namespace', offerId: 'catalog-offer', quantity: 1, tokenBound: true } };
+  assert.equal(checkoutFailureReason(order, bound), null);
+});
+
 function tokenFixture(t, options = {}) {
   return fixture(t, { url: TOKEN_URL, ...options, extra: (options.init ?? TOKEN_INIT) + (options.extra ?? '') });
 }

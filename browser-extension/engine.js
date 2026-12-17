@@ -22,6 +22,36 @@ export function pageAction(action, game) {
     value = value.replace(/(?:\b(?:USD|EUR|GBP|CNY|RMB|JPY|HKD|TWD|CAD|AUD|KRW|INR|BRL|RUB)\b|CN¥|US\$|HK\$|NT\$|R\$|[$€£¥￥₽₩₹])/gi, '').trim();
     return /^0+(?:[.,]0{1,3})?$/.test(value);
   };
+  // Holiday Sale activity entries use a vault namespace while the product
+  // page and checkout use the real catalog namespace/offer pair. Epic exposes
+  // that pair in the same-origin Product JSON-LD; accept it only when its
+  // canonical URL and title bind it to this exact game page.
+  const productIdentity = () => {
+    for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
+      const source = script.textContent || '';
+      if (!/\bProduct\b/.test(source) || !/\bsku\b/.test(source)) continue;
+      let parsed;
+      try { parsed = JSON.parse(source); } catch { continue; }
+      const items = Array.isArray(parsed) ? parsed : [parsed,
+        ...(Array.isArray(parsed?.['@graph']) ? parsed['@graph'] : [])];
+      for (const item of items) {
+        const type = item?.['@type'];
+        const types = Array.isArray(type) ? type : [type];
+        if (!types.includes('Product')) continue;
+        const page = canonical(item.url || item['@id']);
+        const sku = typeof item.sku === 'string' ? item.sku.trim() : '';
+        const match = sku.match(/^([a-z0-9-]+):([a-z0-9-]+)$/i);
+        if (page !== canonical(location.href) || !match ||
+            !normalize(item.name).includes(normalize(game.title))) continue;
+        return { namespace: match[1], offerId: match[2] };
+      }
+    }
+    return null;
+  };
+  const checkoutNamespace = () => game.checkoutNamespace || game.namespace;
+  const checkoutOfferIds = () => game.checkoutNamespace
+    ? new Set(Array.isArray(game.checkoutOfferIds) ? game.checkoutOfferIds : [])
+    : new Set([game.id, ...(Array.isArray(game.offerIds) ? game.offerIds : [])]);
   // Read only static assignments from the server-rendered checkout document.
   // Never evaluate page scripts or depend on React internals / the main world.
   // Reject missing, duplicate, oversized or nonliteral assignments.
@@ -94,6 +124,8 @@ export function pageAction(action, game) {
     productIssue: candidates.length > 1 ? 'ambiguous_product_button' : !button ? 'missing_product_button' : null,
     needsLogin: /\/id\/login|\/login(?:\/|$)/i.test(location.pathname),
   };
+  const identity = canonical(location.href) === game.url ? productIdentity() : null;
+  if (identity) evidence.productIdentity = identity;
   const allowedGet = /^(get|claim|claim now|get for free|free|获取|领取|免费|免费获取|免费领取)$/i;
   if (action === 'get') {
     if (canonical(location.href) !== game.url || evidence.loggedIn !== 'true') return { refused: true, needsLogin: evidence.loggedIn === 'false' };
@@ -102,7 +134,7 @@ export function pageAction(action, game) {
     if (!evidence.ready ||
         !allowedGet.test(evidence.cta) || !evidence.freeTexts.some(zero)) return { refused: true };
     button.click();
-    return { clicked: true };
+    return { clicked: true, ...(identity ? { productIdentity: identity } : {}) };
   }
   // Restrict root-document checkout to a visible dialog. In child frames,
   // only an Epic HTTPS origin and a matching game title can supply an order.
@@ -139,11 +171,11 @@ export function pageAction(action, game) {
         /^[a-z0-9-]+$/i.test(game.namespace || '') && /^[a-z0-9-]+$/i.test(game.id || '') &&
         (() => {
           const offer = url.searchParams.get('offers');
-          const prefix = `1-${game.namespace}-`;
+          const prefix = `1-${checkoutNamespace()}-`;
           const offerId = typeof offer === 'string' && offer.startsWith(prefix) && offer.endsWith('--')
             ? offer.slice(prefix.length, -2) : null;
-          const ids = new Set([game.id, ...(Array.isArray(game.offerIds) ? game.offerIds : [])]);
-          return ids.has(offerId);
+          const ids = checkoutOfferIds();
+          return offerId && ids.has(offerId);
         })();
       let identity;
       if (url.pathname === '/checkout') {
@@ -167,8 +199,8 @@ export function pageAction(action, game) {
             }
           }
         } catch { /* Unrecognized initialization data cannot authorize an order. */ }
-        const allowedOfferIds = new Set([game.id, ...(Array.isArray(game.offerIds) ? game.offerIds : [])]);
-        matchesOffer = identity?.tokenBound === true && identity.namespace === game.namespace &&
+        const allowedOfferIds = checkoutOfferIds();
+        matchesOffer = identity?.tokenBound === true && identity.namespace === checkoutNamespace() &&
           allowedOfferIds.has(identity.offerId) && identity.quantity === 1;
       }
       const itemCards = [...order.querySelectorAll('div')].flatMap(el => {
@@ -258,6 +290,14 @@ async function localizedCheckoutGame(game, order) {
 
 export async function claimGame(tabId, game, isCancelled = () => false, onProgress = async () => {}, resumeStage = null) {
   const attention = reason => ({ status: 'needs_attention', reason });
+  const rememberProductIdentity = state => {
+    const identity = state?.productIdentity;
+    if (!identity || !/^[a-z0-9-]+$/i.test(identity.namespace || '') ||
+        !/^[a-z0-9-]+$/i.test(identity.offerId || '')) return false;
+    game.checkoutNamespace = identity.namespace;
+    game.checkoutOfferIds = [identity.offerId];
+    return true;
+  };
   const check = () => { if (isCancelled()) throw new Error('cancelled'); };
   const progress = async (note, stage) => {
     check();
@@ -395,6 +435,7 @@ export async function claimGame(tabId, game, isCancelled = () => false, onProgre
       if (state.needsLogin || state.loggedIn === 'false') return { status: 'needs_login', reason: '请在 Windows 浏览器登录 Epic 后重新运行' };
       if (canonicalProductUrl(state.url) !== game.url) return attention('商品页发生了未识别的跳转');
       if (state.ownedConfirmed) return { status: 'already_owned' };
+      rememberProductIdentity(state);
       if (!isAllowedFreeCta(state.cta) || !state.freeTexts?.some(isZeroPriceText) || !await stillFree(game)) return attention('没有确认当前商品仍为零元，已停止');
       // Persist the next stage before the click. A lost acknowledgement must
       // never cause Continue to repeat a potentially completed mutation.
@@ -407,6 +448,7 @@ export async function claimGame(tabId, game, isCancelled = () => false, onProgre
         return confirmed.ownedConfirmed ? { status: 'already_owned' } : attention('已拥有状态尚未稳定，请在保留的标签页查看');
       }
       if (!clicked.clicked) return attention('领取按钮或免费价格发生变化，已停止');
+      rememberProductIdentity(clicked);
 
       await progress('已点击获取，正在等待结账页；尚未提交订单');
     }

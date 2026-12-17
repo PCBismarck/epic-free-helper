@@ -18,8 +18,15 @@ const validPageSlug = value => typeof value === 'string'
 const validOfferId = value => typeof value === 'string' && /^[a-z0-9-]+$/i.test(value);
 
 function offerIdentityIds(game) {
-  return new Set([game?.id, ...(Array.isArray(game?.offerIds) ? game.offerIds : [])]
+  const ids = game?.checkoutNamespace
+    ? [...(Array.isArray(game?.checkoutOfferIds) ? game.checkoutOfferIds : [])]
+    : [game?.id, ...(Array.isArray(game?.offerIds) ? game.offerIds : [])];
+  return new Set(ids
     .filter(validOfferId));
+}
+
+function offerIdentityNamespace(game) {
+  return validOfferId(game?.checkoutNamespace) ? game.checkoutNamespace : game?.namespace;
 }
 
 function productHomeSlug(item) {
@@ -138,7 +145,7 @@ export function checkoutFailureReason(order, game) {
       const allowedNames = new Set(['offers', 'highlightColor', 'lang', 'showNavigation']);
       if (names.some(name => !allowedNames.has(name))) return '结账地址包含未识别参数';
       const offer = url.searchParams.get('offers');
-      const prefix = `1-${game.namespace}-`;
+      const prefix = `1-${offerIdentityNamespace(game)}-`;
       const offerId = typeof offer === 'string' && offer.startsWith(prefix) && offer.endsWith('--')
         ? offer.slice(prefix.length, -2) : null;
       if (url.searchParams.getAll('offers').length !== 1 ||
@@ -148,7 +155,7 @@ export function checkoutFailureReason(order, game) {
       // the same document, avoiding checkout credentials in evidence/logs.
       if (names.some(name => name !== 'locale')) return '结账地址包含未识别参数';
       if (order.identity?.tokenBound !== true) return '新版结账缺少可核验的商品身份数据';
-      if (order.identity.namespace !== game.namespace || !offerIdentityIds(game).has(order.identity.offerId) ||
+      if (order.identity.namespace !== offerIdentityNamespace(game) || !offerIdentityIds(game).has(order.identity.offerId) ||
           order.identity.quantity !== 1) return '结账商品编号或数量与当前周免不一致';
     }
   } catch { return '结账地址无法识别'; }
