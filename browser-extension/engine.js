@@ -137,7 +137,14 @@ export function pageAction(action, game) {
         names.every(name => allowedNames.has(name)) &&
         new Set(names).size === names.length && url.searchParams.getAll('offers').length === 1 &&
         /^[a-z0-9-]+$/i.test(game.namespace || '') && /^[a-z0-9-]+$/i.test(game.id || '') &&
-        url.searchParams.get('offers') === `1-${game.namespace}-${game.id}--`;
+        (() => {
+          const offer = url.searchParams.get('offers');
+          const prefix = `1-${game.namespace}-`;
+          const offerId = typeof offer === 'string' && offer.startsWith(prefix) && offer.endsWith('--')
+            ? offer.slice(prefix.length, -2) : null;
+          const ids = new Set([game.id, ...(Array.isArray(game.offerIds) ? game.offerIds : [])]);
+          return ids.has(offerId);
+        })();
       let identity;
       if (url.pathname === '/checkout') {
         // The token checkout carries offer identity in its server preload,
@@ -160,8 +167,9 @@ export function pageAction(action, game) {
             }
           }
         } catch { /* Unrecognized initialization data cannot authorize an order. */ }
+        const allowedOfferIds = new Set([game.id, ...(Array.isArray(game.offerIds) ? game.offerIds : [])]);
         matchesOffer = identity?.tokenBound === true && identity.namespace === game.namespace &&
-          identity.offerId === game.id && identity.quantity === 1;
+          allowedOfferIds.has(identity.offerId) && identity.quantity === 1;
       }
       const itemCards = [...order.querySelectorAll('div')].flatMap(el => {
         const children = [...el.children];

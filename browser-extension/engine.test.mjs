@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { claimGame } from './engine.js';
-import { PROMOTIONS_URL, selectWeeklyPcGames } from './rules.js';
+import { PROMOTIONS_URL, checkoutFailureReason, selectWeeklyPcGames } from './rules.js';
 
 // Tests never invoke pageAction's DOM function. Chrome APIs, fetch, wall time,
 // and delays are replaced before claimGame executes; no browser is started.
@@ -31,6 +31,7 @@ function holidayPayload(change = () => {}) {
     offerType: 'OTHERS',
     categories: [{ path: 'freegames/vaulted' }, { path: 'freegames' }, { path: 'games' }, { path: 'applications' }],
     productSlug: 'holiday-edition--deluxe',
+    items: [{ id: 'holiday-underlying-offer', namespace: 'holiday-namespace' }],
     price: { totalPrice: { originalPrice: 0, discountPrice: 0 } },
     promotions: { promotionalOffers: [{ promotionalOffers: [{
       startDate: '2026-09-10T15:00:00Z', endDate: '2026-09-17T15:00:00Z',
@@ -178,6 +179,20 @@ test('Holiday Sale vaulted offers use Epic productSlug when mappings are absent'
   const [game] = selectWeeklyPcGames(holidayPayload(), NOW);
   assert.equal(game.url, 'https://store.epicgames.com/p/holiday-edition--deluxe');
   assert.equal(game.originalPrice, 0);
+  assert.deepEqual(game.offerIds, ['holiday-underlying-offer']);
+});
+
+test('Holiday Sale checkout accepts only an underlying official offer ID', () => {
+  const [game] = selectWeeklyPcGames(holidayPayload(), NOW);
+  const order = { kind: 'free_checkout', matchesTitle: true, itemPriceText: '¥0.00',
+    hasFreeContent: true, totalText: '' };
+  assert.equal(checkoutFailureReason({ ...order,
+    checkoutUrl: 'https://store.epicgames.com/purchase?offers=1-holiday-namespace-holiday-underlying-offer--#/free-checkout' }, game), null);
+  assert.equal(checkoutFailureReason({ ...order,
+    checkoutUrl: 'https://store.epicgames.com/purchase?offers=1-holiday-namespace-unrelated-offer--#/free-checkout' }, game), '结账商品编号与当前周免不一致');
+  assert.equal(checkoutFailureReason({ ...order,
+    checkoutUrl: 'https://store.epicgames.com/checkout?locale=zh-CN#/free-checkout',
+    identity: { namespace: game.namespace, offerId: 'holiday-underlying-offer', quantity: 1, tokenBound: true } }, game), null);
 });
 
 for (const [name, change] of [

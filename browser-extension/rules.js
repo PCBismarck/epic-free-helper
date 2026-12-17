@@ -15,6 +15,13 @@ const validPageSlug = value => typeof value === 'string'
   && /^[a-z0-9][a-z0-9-]*$/i.test(value.trim())
   && !/(?:^|-)(?:ios|android|mobile)(?:-|$)/i.test(value.trim());
 
+const validOfferId = value => typeof value === 'string' && /^[a-z0-9-]+$/i.test(value);
+
+function offerIdentityIds(game) {
+  return new Set([game?.id, ...(Array.isArray(game?.offerIds) ? game.offerIds : [])]
+    .filter(validOfferId));
+}
+
 function productHomeSlug(item) {
   const mappings = [...(item?.catalogNs?.mappings || []), ...(item?.offerMappings || [])];
   const mapped = mappings.find(mapping => mapping?.pageType === 'productHome'
@@ -71,6 +78,10 @@ export function selectWeeklyPcGames(payload, now = Date.now()) {
       start: current.startDate, end: current.endDate,
       originalPrice: price.originalPrice, discountPrice: 0,
     };
+    const itemOfferIds = (item.items || [])
+      .filter(offer => offer?.namespace === item.namespace && validOfferId(offer.id))
+      .map(offer => offer.id);
+    if (itemOfferIds.length) game.offerIds = [...new Set(itemOfferIds)];
     const previous = selected.get(url);
     // Conflicting offers for one page cannot be safely tied to its CTA.
     if (previous && (previous.id !== game.id || previous.namespace !== game.namespace)) selected.set(url, null);
@@ -126,14 +137,18 @@ export function checkoutFailureReason(order, game) {
     if (url.pathname === '/purchase') {
       const allowedNames = new Set(['offers', 'highlightColor', 'lang', 'showNavigation']);
       if (names.some(name => !allowedNames.has(name))) return '结账地址包含未识别参数';
+      const offer = url.searchParams.get('offers');
+      const prefix = `1-${game.namespace}-`;
+      const offerId = typeof offer === 'string' && offer.startsWith(prefix) && offer.endsWith('--')
+        ? offer.slice(prefix.length, -2) : null;
       if (url.searchParams.getAll('offers').length !== 1 ||
-          url.searchParams.get('offers') !== `1-${game.namespace}-${game.id}--`) return '结账商品编号与当前周免不一致';
+          !offerIdentityIds(game).has(offerId)) return '结账商品编号与当前周免不一致';
     } else {
       // pageAction removes the purchase token and returns only a proof from
       // the same document, avoiding checkout credentials in evidence/logs.
       if (names.some(name => name !== 'locale')) return '结账地址包含未识别参数';
       if (order.identity?.tokenBound !== true) return '新版结账缺少可核验的商品身份数据';
-      if (order.identity.namespace !== game.namespace || order.identity.offerId !== game.id ||
+      if (order.identity.namespace !== game.namespace || !offerIdentityIds(game).has(order.identity.offerId) ||
           order.identity.quantity !== 1) return '结账商品编号或数量与当前周免不一致';
     }
   } catch { return '结账地址无法识别'; }

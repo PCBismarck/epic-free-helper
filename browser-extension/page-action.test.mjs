@@ -91,6 +91,16 @@ test('token checkout binds the server offer to the document token and strips it 
   assert.equal(page.clicks(), 1);
 });
 
+test('token checkout accepts an official underlying Holiday Sale offer ID', t => {
+  const game = { ...GAME, offerIds: ['holiday-underlying-offer'] };
+  const page = tokenFixture(t, { game, init: TOKEN_INIT.replace(GAME.id, 'holiday-underlying-offer') });
+  const state = page.inspect();
+  assert.equal(state.order.identity.offerId, 'holiday-underlying-offer');
+  assert.equal(isVerifiedZeroCheckout(state.order, game), true);
+  assert.deepEqual(page.submit(), { clicked: true });
+  assert.equal(page.clicks(), 1);
+});
+
 for (const [name, options] of [
   ['missing initialization', { init: '' }],
   ['missing token assignment', { init: TOKEN_INIT.replace(/window\.purchaseToken[^\n]+/, '') }],
