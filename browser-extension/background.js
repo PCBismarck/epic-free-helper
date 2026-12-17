@@ -248,6 +248,23 @@ async function fetchGames(run) {
 
 async function executeRun(run) {
   try {
+    if (run.resuming && run.resumeGame && run.resumeGame.originalPrice === 0 &&
+        (!Array.isArray(run.resumeGame.offerIds) || run.resumeGame.offerIds.length === 0)) {
+      // Jobs created before Holiday Sale identity support do not contain the
+      // underlying checkout Offer ID. Refresh only the matching official item
+      // before continuing its retained page; never guess from the title or URL.
+      const currentGames = await fetchGames(run);
+      const current = currentGames.find(game => game.url === run.resumeGame.url &&
+        game.id === run.resumeGame.id && game.namespace === run.resumeGame.namespace);
+      if (!current) {
+        await finishRun(run, 'needs_attention', '保留任务对应的官方周免身份已变化，已停止并保留页面；请停止旧任务后重新检查', true);
+        return;
+      }
+      if (Array.isArray(current.offerIds) && current.offerIds.length) {
+        run.resumeGame.offerIds = current.offerIds;
+        if (!await saveProgress(run, '已刷新保留任务的官方商品身份，继续检查结账页', run.resumeGame, run.resumeGame.resumeStage)) return;
+      }
+    }
     if (!run.resuming) {
       run.games = await fetchGames(run);
       if (cancelled(run)) return;
