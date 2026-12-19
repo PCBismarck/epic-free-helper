@@ -43,6 +43,11 @@ function hasUnconfirmedSubmission(games) {
     !['claimed', 'already_owned'].includes(game.status));
 }
 
+function allGamesExpired(games, now = Date.now()) {
+  return Array.isArray(games) && games.length > 0 && games.every(game =>
+    Number.isFinite(Date.parse(game?.end)) && Date.parse(game.end) <= now);
+}
+
 function normalizeState(data) {
   return { settings: normalizeSettings(data.settings), status: { ...EMPTY_STATUS, ...data.status }, job: data.job || null };
 }
@@ -329,8 +334,19 @@ async function executeRun(run) {
 }
 
 async function startRun(source, resuming = false) {
-  const data = await readState();
+  let data = await readState();
   if (activeRun || data.status.running) return response(false, '本轮仍在运行，请等待或先点“停止”。');
+  // A retained checkpoint must never be allowed to block a new week or be
+  // resumed manually after its promotion has ended. Retire only the task
+  // record belonging to this browser session; an old-session tab is left
+  // untouched for safety.
+  if (data.job && allGamesExpired(data.job.games)) {
+    await chrome.alarms.clear(`${DEADLINE_PREFIX}${data.job.runId}`);
+    await closeRecordedTab(data.job);
+    await saveState({ job: null, status: { ...data.status, state: 'stopped', note: '保留任务对应的周免已过期，已清除旧任务。请重新检查本周游戏。', running: false, tabId: null, updatedAt: new Date().toISOString() } });
+    if (resuming) return response(false, '保留任务对应的周免已过期，请点击“领取本周游戏”重新检查。');
+    data = await readState();
+  }
   let resumeGame = null;
   if (resuming) {
     const games = data.job?.games;
@@ -435,8 +451,7 @@ chrome.alarms.onAlarm.addListener(alarm => {
           // a wholly expired promotion may be retired for a new week's run.
           // Never touch old-session tab IDs, even when retiring their record.
           const games = data.job.games;
-          const expired = Array.isArray(games) && games.length > 0 && games.every(game =>
-            Number.isFinite(Date.parse(game?.end)) && Date.parse(game.end) <= Date.now());
+          const expired = allGamesExpired(games);
           if (expired) {
             await chrome.alarms.clear(`${DEADLINE_PREFIX}${data.job.runId}`);
             await saveState({ job: null, status: { ...status, tabId: null } });

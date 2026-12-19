@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { randomUUID } from 'node:crypto';
 import * as rules from '../browser-extension/rules.js';
 const source = (await fs.readFile(new URL('../browser-extension/background.js', import.meta.url),'utf8')).replace(/^import .*;\n/gm, '') + '\nglobalThis.internals = {ready, nextBeijingRun, getRun: () => activeRun};';
-const game = {title:'Test game',url:'https://store.epicgames.com/p/test-game',id:'test',namespace:'test',start:'2026-09-10T00:00:00Z',end:'2026-09-17T00:00:00Z'};
+const game = {title:'Test game',url:'https://store.epicgames.com/p/test-game',id:'test',namespace:'test',start:'2026-09-10T00:00:00Z',end:new Date(Date.now()+86400000).toISOString()};
 const clone = value => structuredClone(value);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 async function make({data={},session='browser-a',sessionData,toolbarState,engine=async()=>({status:'claimed'}),games=[game],fetcher,actionFailure,existingTabs=[]}={}) {
@@ -330,6 +330,15 @@ await test('expired old-session tasks do not block the next week or close any ol
  m.callbacks.alarm({name:'epic-daily'});await m.settle();
  assert.equal(m.created.length,1);assert.equal(m.local.status.state,'claimed');
  assert.ok(m.tabs.has(77));assert.deepEqual(m.removed,[100]);assert.equal(m.local.settings.enabled,true);
+});
+await test('manual Continue retires an expired current-session task instead of resuming it',async()=>{
+ const m=await make({existingTabs:[{id:100,url:game.url}],data:{settings:{enabled:true},
+  status:{state:'needs_attention',games:[{...game,status:'needs_attention'}]},
+  job:{phase:'manual',sessionId:'browser-a',runId:'old',tabId:100,
+   games:[{...game,end:'2000-01-01T00:00:00Z',status:'needs_attention',resumeStage:'checkout'}]}}});
+ const answer=await m.message('resume');await m.settle();
+ assert.equal(answer.ok,false);assert.match(answer.error,/已过期/);assert.equal(m.local.job,null);
+ assert.deepEqual(m.removed,[100]);assert.equal(m.created.length,0);
 });
 await test('a current unresolved order without a usable tab gets a daily reminder and cannot be resubmitted',async()=>{
  for(const end of [new Date(Date.now()+86400000).toISOString(),undefined]){
