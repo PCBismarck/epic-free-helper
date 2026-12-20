@@ -35,16 +35,27 @@
 
       <section class="schedule" aria-label="自动检查设置">
         <label class="schedule-label" for="enabled-toggle">
-          <span>每天 23:35 自动检查<span class="timezone">（北京时间）</span></span>
+          <span>每日定时自动检查<span class="timezone">（北京时间）</span></span>
           <input id="enabled-toggle" type="checkbox" role="switch" disabled>
         </label>
         <p id="next-run">每日定时已关闭</p>
+        <div class="schedule-times">
+          <div class="schedule-times-head">
+            <span>检查时间</span>
+            <button id="preset-times-button" class="link-btn" type="button" disabled>活动预设</button>
+          </div>
+          <ul id="schedule-time-list" class="time-chips" aria-label="每日检查时间列表"></ul>
+          <div class="time-editor">
+            <input id="time-input" type="time" value="00:20" aria-label="新增检查时间（北京时间）" disabled>
+            <button id="add-time-button" class="secondary time-add-btn" type="button" disabled>添加时间</button>
+          </div>
+        </div>
         <label class="schedule-label schedule-policy" for="keep-schedule-toggle">
           <span>遇到问题后保留每日检查</span>
           <input id="keep-schedule-toggle" type="checkbox" role="switch" aria-describedby="schedule-help" disabled>
         </label>
-        <p id="schedule-help">本轮暂停后，次日按原进度检查。验证码仍需手动完成。</p>
-        <p>浏览器开启时运行。“停止本次任务”不关闭每日定时。</p>
+        <p id="schedule-help">本轮暂停后，下次检查时间自动按原进度继续。验证码仍需手动完成。</p>
+        <p>浏览器开启时按设定时间检查，当前免费游戏已全部在库时自动跳过。“停止本次任务”不关闭定时。</p>
       </section>
 
       <section class="games" aria-labelledby="games-heading">

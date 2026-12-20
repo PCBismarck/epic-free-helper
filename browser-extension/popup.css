@@ -48,6 +48,18 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .schedule-label { display: flex; align-items: center; justify-content: space-between; gap: 10px; line-height: 1.6; cursor: pointer; }
 .schedule-policy { margin-top: 14px; }
 #next-run { color: #b5c3d8; }
+.schedule-times { margin-top: 12px; padding: 10px 11px; border: 1px solid #243247; border-radius: 10px; background: #141d2b; }
+.schedule-times-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #b5c3d8; font-size: 11px; }
+.link-btn { min-height: auto; padding: 0; border: 0; background: transparent; color: #8ab8ff; font-size: 11px; font-weight: 500; }
+.link-btn:hover:not(:disabled) { color: #b3d1ff; text-decoration: underline; }
+.time-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.time-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 1px solid #30445f; border-radius: 999px; background: #1b283b; color: #dce7f7; font-size: 12px; font-variant-numeric: tabular-nums; }
+.time-remove { min-height: auto; padding: 0 2px; border: 0; background: transparent; color: #8fa0b8; font-size: 13px; line-height: 1; }
+.time-remove:hover:not(:disabled) { color: #f0b2b2; }
+.time-editor { display: flex; gap: 8px; margin-top: 9px; }
+#time-input { flex: 1; min-width: 0; min-height: 31px; padding: 4px 8px; border: 1px solid #344357; border-radius: 7px; background: #101722; color: #e8eef8; font: inherit; font-variant-numeric: tabular-nums; }
+#time-input:disabled { opacity: .45; }
+.time-add-btn { min-height: 31px; padding: 0 11px; font-size: 12px; flex-shrink: 0; }
 .timezone { display: block; color: #8fa0b8; font-size: 11px; }
 .schedule p { margin: 9px 0 0; color: #8fa0b8; font-size: 11px; line-height: 1.6; }
 input[role="switch"] { appearance: none; flex: 0 0 34px; width: 34px; height: 20px; margin: 0; border: 1px solid #526178; border-radius: 20px; background: #354257; cursor: pointer; }

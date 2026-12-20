@@ -5,7 +5,9 @@ const DAILY_ALARM = 'epic-daily';
 const DEADLINE_PREFIX = 'epic-deadline-';
 const RUN_LIMIT_MS = 5 * 60 * 1000;
 const MAX_GAMES = 10;
-const DEFAULT_SETTINGS = { enabled: false, keepScheduleOnFailure: true, hour: 23, minute: 35 };
+const MAX_SCHEDULE_TIMES = 8;
+const DEFAULT_SCHEDULE_TIMES = ['00:20', '12:00', '20:00'];
+const DEFAULT_SETTINGS = { enabled: false, keepScheduleOnFailure: true, scheduleTimes: DEFAULT_SCHEDULE_TIMES, hour: 0, minute: 20 };
 const EMPTY_STATUS = { state: 'idle', note: '可手动领取，也可开启每日定时检查。', games: [], running: false, updatedAt: null, nextRunAt: null, tabId: null };
 let sessionId;
 let activeRun = null;
@@ -21,12 +23,56 @@ function exclusive(action) {
   return result;
 }
 
+function formatTimeSlot(hour, minute) {
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+function parseTimeSlot(value) {
+  if (typeof value !== 'string') return null;
+  const match = value.trim().match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+  return match ? { hour: Number(match[1]), minute: Number(match[2]), text: `${match[1]}:${match[2]}` } : null;
+}
+
+function normalizeScheduleTimes(rawTimes, fallback = DEFAULT_SCHEDULE_TIMES) {
+  if (!Array.isArray(rawTimes)) return [...fallback];
+  const seen = new Set();
+  for (const entry of rawTimes) {
+    const parsed = parseTimeSlot(entry);
+    if (parsed) seen.add(parsed.text);
+  }
+  const sorted = [...seen].sort();
+  return sorted.length ? sorted.slice(0, MAX_SCHEDULE_TIMES) : [...fallback];
+}
+
+function validateScheduleTimesInput(rawTimes) {
+  if (!Array.isArray(rawTimes) || rawTimes.length === 0 || rawTimes.length > MAX_SCHEDULE_TIMES) return null;
+  const seen = new Set();
+  for (const entry of rawTimes) {
+    const parsed = parseTimeSlot(entry);
+    if (!parsed) return null;
+    seen.add(parsed.text);
+  }
+  return [...seen].sort();
+}
+
 function normalizeSettings(settings = {}) {
+  let scheduleTimes;
+  if (Array.isArray(settings.scheduleTimes)) {
+    scheduleTimes = normalizeScheduleTimes(settings.scheduleTimes, DEFAULT_SCHEDULE_TIMES);
+  } else if (Number.isInteger(settings.hour) || Number.isInteger(settings.minute)) {
+    const hour = Number.isInteger(settings.hour) && settings.hour >= 0 && settings.hour <= 23 ? settings.hour : 23;
+    const minute = Number.isInteger(settings.minute) && settings.minute >= 0 && settings.minute <= 59 ? settings.minute : 35;
+    scheduleTimes = [formatTimeSlot(hour, minute)];
+  } else {
+    scheduleTimes = [...DEFAULT_SCHEDULE_TIMES];
+  }
+  const first = parseTimeSlot(scheduleTimes[0]);
   return {
     enabled: settings.enabled === true,
     keepScheduleOnFailure: settings.keepScheduleOnFailure !== false,
-    hour: Number.isInteger(settings.hour) && settings.hour >= 0 && settings.hour <= 23 ? settings.hour : DEFAULT_SETTINGS.hour,
-    minute: Number.isInteger(settings.minute) && settings.minute >= 0 && settings.minute <= 59 ? settings.minute : DEFAULT_SETTINGS.minute,
+    scheduleTimes,
+    hour: first.hour,
+    minute: first.minute,
   };
 }
 
@@ -43,9 +89,32 @@ function hasUnconfirmedSubmission(games) {
     !['claimed', 'already_owned'].includes(game.status));
 }
 
+function isConfirmedGame(game) {
+  return ['claimed', 'already_owned'].includes(game?.status);
+}
+
 function allGamesExpired(games, now = Date.now()) {
   return Array.isArray(games) && games.length > 0 && games.every(game =>
     Number.isFinite(Date.parse(game?.end)) && Date.parse(game.end) <= now);
+}
+
+function allConfirmedStillActive(status, now = Date.now()) {
+  const games = Array.isArray(status?.games) ? status.games : [];
+  return ['claimed', 'already_owned'].includes(status?.state) &&
+    games.length > 0 &&
+    games.every(game => isConfirmedGame(game) && Number.isFinite(Date.parse(game?.end)) && Date.parse(game.end) > now);
+}
+
+function promotionsAlreadyConfirmed(status, currentGames) {
+  if (!['claimed', 'already_owned'].includes(status?.state)) return false;
+  const saved = Array.isArray(status?.games) ? status.games : [];
+  if (!currentGames.length || !saved.length || !saved.every(isConfirmedGame)) return false;
+  return currentGames.every(current => saved.some(prev =>
+    isConfirmedGame(prev) &&
+    prev.id === current.id &&
+    prev.namespace === current.namespace &&
+    prev.url === current.url &&
+    prev.end === current.end));
 }
 
 function normalizeState(data) {
@@ -88,8 +157,10 @@ async function updateToolbar({ status, settings }) {
       month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
     updated = `最近更新：${timeFormatter.format(when)}`;
   }
+  const timesText = Array.isArray(settings.scheduleTimes) && settings.scheduleTimes.length
+    ? `（${settings.scheduleTimes.join('、')}）` : '';
   const title = ['Epic 周免领取助手', label, typeof detail === 'string' ? detail.slice(0, 300) : '', updated,
-    settings.enabled ? '每日定时已开启' : '每日定时已关闭', '点击查看每款游戏的结果'].filter(Boolean).join('\n');
+    settings.enabled ? `每日定时已开启${timesText}` : '每日定时已关闭', '点击查看每款游戏的结果'].filter(Boolean).join('\n');
   const key = JSON.stringify([text, color, title]);
   // Chrome retains action state while this worker sleeps. The session cache
   // disappears on browser/extension restart, when the badge must be restored.
@@ -119,10 +190,19 @@ async function response(ok = true, error) {
 }
 
 function nextBeijingRun(settings, now = Date.now()) {
+  const times = normalizeSettings(settings).scheduleTimes;
   const shifted = new Date(now + 8 * 60 * 60 * 1000);
-  let when = Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth(), shifted.getUTCDate(), settings.hour, settings.minute) - 8 * 60 * 60 * 1000;
-  if (when <= now) when += 24 * 60 * 60 * 1000;
-  return when;
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth();
+  const day = shifted.getUTCDate();
+  let earliest = Infinity;
+  for (const slot of times) {
+    const { hour, minute } = parseTimeSlot(slot);
+    let when = Date.UTC(year, month, day, hour, minute) - 8 * 60 * 60 * 1000;
+    if (when <= now) when += 24 * 60 * 60 * 1000;
+    if (when < earliest) earliest = when;
+  }
+  return earliest;
 }
 
 async function syncSchedule(settings, status, reset = false) {
@@ -132,7 +212,7 @@ async function syncSchedule(settings, status, reset = false) {
   }
   const existing = reset ? null : await chrome.alarms.get(DAILY_ALARM);
   // Preserve a due alarm when the worker wakes to handle it. An absent alarm
-  // is recreated for the next Beijing evening; there is no catch-up loop.
+  // is recreated for the next configured Beijing slot; there is no catch-up loop.
   const when = existing?.scheduledTime ?? nextBeijingRun(settings);
   if (!existing) await chrome.alarms.create(DAILY_ALARM, { when });
   return { ...status, nextRunAt: when };
@@ -277,6 +357,11 @@ async function executeRun(run) {
         await finishRun(run, 'no_free_games', '没有找到符合规则的 PC 周免游戏，本次没有领取。');
         return;
       }
+      if (run.source === 'scheduled' && promotionsAlreadyConfirmed(run.previousStatus, run.games)) {
+        run.games = run.previousStatus.games;
+        await finishRun(run, run.previousStatus.state, '当前免费游戏已全部确认在库，本次定时已跳过。');
+        return;
+      }
       if (!await saveProgress(run, `找到 ${run.games.length} 款 PC 周免，准备逐一检查。`)) return;
       const created = await exclusive(async () => {
         if (cancelled(run)) return false;
@@ -326,6 +411,12 @@ async function executeRun(run) {
     await finishRun(run, summary.state, summary.state === 'claimed' ? '本轮游戏已确认领取或已在库中。' : '本轮游戏已全部在库中。');
   } catch (error) {
     if (activeRun !== run || run.cancelled) return;
+    if (run.source === 'scheduled' && !run.resuming && run.tabId === null &&
+        error?.message !== 'too_many_games' && allConfirmedStillActive(run.previousStatus)) {
+      run.games = run.previousStatus.games;
+      await finishRun(run, run.previousStatus.state, '当前免费游戏此前已确认在库；本次定时检查网络异常，已保留原结果。');
+      return;
+    }
     const note = error?.message === 'too_many_games'
       ? '周免列表超过本轮 10 款上限，已停止。请人工检查。'
       : '网络、页面或任务执行出错，已停止本轮。请查看结果。';
@@ -362,9 +453,9 @@ async function startRun(source, resuming = false) {
   }
   if (source === 'scheduled' && !data.settings.enabled) return response();
   const now = Date.now();
-  const run = { runId: crypto.randomUUID(), startedAt: now, deadline: now + RUN_LIMIT_MS,
+  const run = { runId: crypto.randomUUID(), source, startedAt: now, deadline: now + RUN_LIMIT_MS,
     tabId: resuming ? data.job.tabId : null, games: resuming ? data.job.games : [],
-    resuming, resumeGame, cancelled: false, timer: null, abort: null };
+    previousStatus: data.status, resuming, resumeGame, cancelled: false, timer: null, abort: null };
   activeRun = run;
   try {
     await saveState({
@@ -419,12 +510,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // Only our popup/extension pages can start orders, not injected page scripts.
   if (sender.id !== chrome.runtime.id ||
       (sender.tab && !sender.url?.startsWith(`chrome-extension://${chrome.runtime.id}/`))) return false;
-  if (!['getStatus', 'runNow', 'resume', 'setEnabled', 'setKeepScheduleOnFailure', 'stop'].includes(message?.type)) return false;
+  if (!['getStatus', 'runNow', 'resume', 'setEnabled', 'setKeepScheduleOnFailure', 'setScheduleTimes', 'stop'].includes(message?.type)) return false;
   void ready.then(() => exclusive(async () => {
     if (message.type === 'getStatus') return response();
     if (message.type === 'runNow') return startRun('manual');
     if (message.type === 'resume') return startRun('resume', true);
     if (message.type === 'stop') return stopRun();
+    if (message.type === 'setScheduleTimes') {
+      const normalized = validateScheduleTimesInput(message.scheduleTimes);
+      if (!normalized) return response(false, `请设置 1 到 ${MAX_SCHEDULE_TIMES} 个有效的北京时间（格式 HH:MM）。`);
+      const data = await readState();
+      const first = parseTimeSlot(normalized[0]);
+      data.settings.scheduleTimes = normalized;
+      data.settings.hour = first.hour;
+      data.settings.minute = first.minute;
+      const status = await syncSchedule(data.settings, data.status, true);
+      await saveState({ settings: data.settings, status });
+      return response();
+    }
     if (typeof message.enabled !== 'boolean') return response(false, '启用状态无效。');
     const data = await readState();
     if (message.type === 'setKeepScheduleOnFailure') data.settings.keepScheduleOnFailure = message.enabled;
@@ -442,13 +545,13 @@ chrome.alarms.onAlarm.addListener(alarm => {
       await exclusive(async () => {
         const data = await readState();
         if (!data.settings.enabled) return;
-        // Always schedule the next Beijing evening, never repeat missed days.
+        // Always schedule the next configured Beijing slot, never repeat missed slots.
         const status = await syncSchedule(data.settings, data.status, true);
         await saveState({ status });
         if (activeRun || data.status.running) return;
         if (data.job) {
           // Retain an unresolved checkout and its submission checkpoint. Only
-          // a wholly expired promotion may be retired for a new week's run.
+          // a wholly expired promotion may be retired for a new cycle's run.
           // Never touch old-session tab IDs, even when retiring their record.
           const games = data.job.games;
           const expired = allGamesExpired(games);

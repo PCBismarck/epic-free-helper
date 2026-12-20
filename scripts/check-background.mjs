@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import vm from 'node:vm';
 import { randomUUID } from 'node:crypto';
 import * as rules from '../browser-extension/rules.js';
-const source = (await fs.readFile(new URL('../browser-extension/background.js', import.meta.url),'utf8')).replace(/^import .*;\n/gm, '') + '\nglobalThis.internals = {ready, nextBeijingRun, getRun: () => activeRun};';
+const source = (await fs.readFile(new URL('../browser-extension/background.js', import.meta.url),'utf8')).replace(/^import .*;\r?\n/gm, '') + '\nglobalThis.internals = {ready, nextBeijingRun, getRun: () => activeRun};';
 const game = {title:'Test game',url:'https://store.epicgames.com/p/test-game',id:'test',namespace:'test',start:'2026-09-10T00:00:00Z',end:new Date(Date.now()+86400000).toISOString()};
 const clone = value => structuredClone(value);
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -33,7 +33,7 @@ async function make({data={},session='browser-a',sessionData,toolbarState,engine
 let count=0;
 async function test(name,fn){await fn();console.log(`ok ${++count}: ${name}`);}
 await test('fresh install keeps schedule off until explicitly enabled without requiring a successful claim',async()=>{const m=await make();assert.equal(m.local.settings.enabled,false);assert.equal(m.toolbar.text,'');assert.equal(m.alarms.size,0);assert.equal((await m.message('setEnabled',{enabled:true})).ok,true);assert.equal(m.created.length,0);});
-await test('successful manual run opens and closes exactly its own one tab then enables Beijing schedule',async()=>{const m=await make();m.tabs.set(9,{id:9,url:'https://example.com'});await m.message('runNow');await m.settle();assert.equal(m.local.status.state,'claimed');assert.equal(m.toolbar.text,'✓');assert.equal(m.toolbar.color,'#15803d');assert.equal(m.created.length,1);assert.deepEqual(m.removed,[100]);assert.ok(m.tabs.has(9));assert.equal(m.local.job,null);assert.equal((await m.message('setEnabled',{enabled:true})).ok,true);const when=new Date(m.alarms.get('epic-daily').scheduledTime);assert.equal(when.getUTCHours(),15);assert.equal(when.getUTCMinutes(),35);});
+await test('successful manual run opens and closes exactly its own one tab then enables Beijing schedule',async()=>{const m=await make();m.tabs.set(9,{id:9,url:'https://example.com'});await m.message('runNow');await m.settle();assert.equal(m.local.status.state,'claimed');assert.equal(m.toolbar.text,'✓');assert.equal(m.toolbar.color,'#15803d');assert.equal(m.created.length,1);assert.deepEqual(m.removed,[100]);assert.ok(m.tabs.has(9));assert.equal(m.local.job,null);assert.deepEqual(m.local.settings.scheduleTimes,['00:20','12:00','20:00']);assert.equal((await m.message('setEnabled',{enabled:true})).ok,true);const when=new Date(m.alarms.get('epic-daily').scheduledTime);const utcHM=`${String(when.getUTCHours()).padStart(2,'0')}:${String(when.getUTCMinutes()).padStart(2,'0')}`;assert.ok(['16:20','04:00','12:00'].includes(utcHM));});
 await test('verification keeps one tracked tab and does not enable a disabled schedule',async()=>{const m=await make({engine:async()=>({status:'needs_attention',reason:'security_check'})});await m.message('runNow');await m.settle();assert.equal(m.local.job.phase,'manual');assert.equal(m.toolbar.text,'!');assert.equal(m.toolbar.color,'#dc2626');assert.equal(m.local.settings.enabled,false);assert.equal(m.created.length,1);assert.deepEqual(m.removed,[]);assert.equal((await m.message('runNow')).ok,false);await m.message('stop');assert.deepEqual(m.removed,[100]);assert.equal(m.local.job,null);});
 await test('closing retained tab clears ownership and allows manual run',async()=>{const m=await make({engine:async()=>({status:'needs_login'})});await m.message('runNow');await m.settle();m.tabs.delete(100);m.callbacks.removed(100);await m.settle();assert.equal(m.local.job,null);assert.equal((await m.message('runNow')).ok,true);await m.settle();assert.equal(m.created.length,2);});
 await test('concurrent requests open only one tab; stop cancels in-flight engine results',async()=>{let finish;const m=await make({engine:()=>new Promise(resolve=>{finish=resolve;})});const outcomes=await Promise.all([m.message('runNow'),m.message('runNow')]);await m.settle();assert.equal(outcomes.filter(x=>x.ok).length,1);assert.equal(m.created.length,1);await m.message('stop');finish({status:'claimed'});await m.settle();assert.equal(m.local.status.state,'stopped');assert.equal(m.local.job,null);assert.deepEqual(m.removed,[100]);});
@@ -54,7 +54,7 @@ for(const trigger of ['alarm','timer'])await test(`deadline ${trigger} preserves
 await test('empty or oversized discovery never reports success or opens a tab',async()=>{for(const games of [[],Array.from({length:11},(_,i)=>({...game,id:String(i)}))]){const m=await make({games});await m.message('runNow');await m.settle();assert.ok(['no_free_games','failed'].includes(m.local.status.state));assert.equal(m.created.length,0);assert.equal(m.local.settings.enabled,false);assert.equal((await m.message('setEnabled',{enabled:true})).ok,true);}});
 await test('opt-out keeps the old interrupted-job cleanup behavior without resubmission',async()=>{const m=await make({data:{settings:{enabled:true,keepScheduleOnFailure:false},status:{state:'running',running:true,games:[{...game,status:'pending'}]},job:{runId:'old',sessionId:'browser-a',tabId:4,phase:'running'}}});assert.equal(m.local.status.state,'interrupted');assert.equal(m.toolbar.text,'!');assert.equal(m.local.settings.enabled,false);assert.equal(m.local.job,null);assert.deepEqual(m.removed,[4]);assert.equal(m.created.length,0);});
 await test('cross-session IDs are never closed; detached job blocks until explicit stop',async()=>{const m=await make({session:'browser-b',data:{settings:{enabled:true},status:{state:'running',running:true,games:[]},job:{runId:'old',sessionId:'browser-a',tabId:4,phase:'running'}}});assert.deepEqual(m.removed,[]);assert.equal(m.local.job.phase,'detached');assert.equal((await m.message('runNow')).ok,false);await m.message('stop');assert.equal(m.local.job,null);assert.deepEqual(m.removed,[]);});
-await test('scheduled run advances one fixed Beijing day without catch-up loops',async()=>{const m=await make({data:{settings:{enabled:true,hour:23,minute:35},status:{state:'already_owned',games:[{...game,status:'already_owned'}]}}});m.callbacks.alarm({name:'epic-daily',scheduledTime:1});await m.settle();assert.equal(m.created.length,1);assert.equal(m.local.status.state,'claimed');assert.equal(m.alarms.get('epic-daily').scheduledTime> Date.now(),true);});
+await test('scheduled run claims a new promotion and advances to the next Beijing slot without catch-up loops',async()=>{const newGame={...game,id:'new-game',url:'https://store.epicgames.com/p/new-game'};const m=await make({games:[newGame],data:{settings:{enabled:true,hour:23,minute:35},status:{state:'already_owned',games:[{...game,status:'already_owned'}]}}});assert.deepEqual(m.local.settings.scheduleTimes,['23:35']);m.callbacks.alarm({name:'epic-daily',scheduledTime:1});await m.settle();assert.equal(m.created.length,1);assert.equal(m.local.status.state,'claimed');assert.equal(m.alarms.get('epic-daily').scheduledTime> Date.now(),true);});
 await test('content-script messages cannot start claims',async()=>{const m=await make();assert.equal(m.callbacks.message({type:'runNow'},{id:'extension',tab:{id:9}},()=>{}),false);assert.equal(m.created.length,0);});
 await test('stop during a late promotions response preserves stopped state and opens no tab',async()=>{let reply;const m=await make({fetcher:()=>new Promise(resolve=>{reply=resolve;})});await m.message('runNow');await m.settle();await m.message('stop');reply({ok:true,json:async()=>({})});await m.settle();assert.equal(m.local.status.state,'stopped');assert.equal(m.local.job,null);assert.equal(m.created.length,0);});
 await test('partial success followed by failure preserves results and permits schedule activation',async()=>{let calls=0;const m=await make({games:[game,{...game,title:'Second game',url:'https://store.epicgames.com/p/second-game'}],engine:async()=>({status:++calls===1?'claimed':'failed',reason:'test_failure'})});await m.message('runNow');await m.settle();assert.equal(m.local.status.state,'failed');assert.deepEqual(m.local.status.games.map(x=>x.status),['claimed','failed']);assert.equal(m.local.settings.enabled,false);assert.equal(m.created.length,1);assert.deepEqual(m.removed,[100]);assert.equal((await m.message('setEnabled',{enabled:true})).ok,true);});
@@ -395,6 +395,40 @@ await test('the five-minute bound still cancels work while retaining the daily a
  assert.equal(m.local.status.state,'needs_attention');assert.equal(m.local.settings.enabled,true);
  assert.ok(m.alarms.has('epic-daily'));assert.equal(m.created.length,1);
  finish({status:'claimed'});await m.settle();assert.equal(m.local.status.state,'needs_attention');
+});
+
+await test('setScheduleTimes validates, deduplicates, sorts and immediately reschedules the next Beijing slot',async()=>{
+ const m=await make({data:{settings:{enabled:true}}});
+ assert.equal((await m.message('setScheduleTimes',{scheduleTimes:[]})).ok,false);
+ assert.equal((await m.message('setScheduleTimes',{scheduleTimes:['25:00']})).ok,false);
+ assert.equal((await m.message('setScheduleTimes',{scheduleTimes:['00:00','01:00','02:00','03:00','04:00','05:00','06:00','07:00','08:00']})).ok,false);
+ const res=await m.message('setScheduleTimes',{scheduleTimes:['20:00','00:15','12:30','00:15']});
+ assert.equal(res.ok,true);
+ assert.deepEqual(m.local.settings.scheduleTimes,['00:15','12:30','20:00']);
+ assert.match(m.toolbar.title,/00:15、12:30、20:00/);
+ const next=m.context.internals.nextBeijingRun;
+ assert.equal(new Date(next({scheduleTimes:['00:20','12:00','20:00']},Date.parse('2026-12-20T15:45:00Z'))).toISOString(),'2026-12-20T16:20:00.000Z');
+ assert.equal(new Date(next({scheduleTimes:['00:20','12:00','20:00']},Date.parse('2026-12-20T16:20:00Z'))).toISOString(),'2026-12-21T04:00:00.000Z');
+ assert.equal(new Date(next({scheduleTimes:['00:20','12:00','20:00']},Date.parse('2026-12-21T04:00:00Z'))).toISOString(),'2026-12-21T12:00:00.000Z');
+});
+
+await test('scheduled check skips opening tabs when all active promotions are already confirmed, while manual run still checks',async()=>{
+ const m=await make({data:{settings:{enabled:true,scheduleTimes:['00:20','12:00','20:00']},
+  status:{state:'claimed',games:[{...game,status:'claimed'}]}}});
+ m.callbacks.alarm({name:'epic-daily'});await m.settle();
+ assert.equal(m.created.length,0);assert.equal(m.local.status.state,'claimed');
+ assert.equal(m.toolbar.text,'✓');assert.match(m.local.status.note,/已跳过/);
+ await m.message('runNow');await m.settle();
+ assert.equal(m.created.length,1);assert.equal(m.local.status.state,'claimed');
+});
+
+await test('scheduled check preserves confirmed state on transient network failure while current promotion is still active',async()=>{
+ const m=await make({fetcher:async()=>{throw Error('offline');},
+  data:{settings:{enabled:true,scheduleTimes:['00:20','12:00','20:00']},
+  status:{state:'claimed',games:[{...game,status:'claimed'}]}}});
+ m.callbacks.alarm({name:'epic-daily'});await m.settle();
+ assert.equal(m.created.length,0);assert.equal(m.local.status.state,'claimed');
+ assert.equal(m.toolbar.text,'✓');
 });
 
 console.log(`Passed ${count} mocked lifecycle checks; no browser was launched.`);

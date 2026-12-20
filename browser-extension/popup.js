@@ -4,7 +4,11 @@ const elements = Object.fromEntries([
   'status-text', 'status-note', 'status-dot', 'updated-at', 'run-button',
   'resume-button', 'stop-button', 'enabled-toggle', 'notice', 'empty-games', 'game-list',
   'keep-schedule-toggle', 'next-run', 'schedule-help',
+  'schedule-time-list', 'time-input', 'add-time-button', 'preset-times-button',
 ].map(id => [id, document.getElementById(id)]));
+
+const DEFAULT_SCHEDULE_TIMES = ['00:20', '12:00', '20:00'];
+const MAX_SCHEDULE_TIMES = 8;
 
 const states = {
   idle: ['准备就绪，尚未开始领取', 'neutral'],
@@ -39,6 +43,23 @@ let loaded = false;
 let initialChanges = {};
 let timeFormatter;
 let renderedGamesKey;
+let renderedTimesKey;
+
+function normalizeScheduleTimes(settings) {
+  if (Array.isArray(settings?.scheduleTimes)) {
+    const valid = [...new Set(settings.scheduleTimes
+      .filter(value => typeof value === 'string')
+      .map(value => value.trim())
+      .filter(value => /^([01]\d|2[0-3]):([0-5]\d)$/.test(value)))].sort().slice(0, MAX_SCHEDULE_TIMES);
+    if (valid.length) return valid;
+  }
+  if (Number.isInteger(settings?.hour) || Number.isInteger(settings?.minute)) {
+    const hour = Number.isInteger(settings.hour) && settings.hour >= 0 && settings.hour <= 23 ? settings.hour : 23;
+    const minute = Number.isInteger(settings.minute) && settings.minute >= 0 && settings.minute <= 59 ? settings.minute : 35;
+    return [`${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`];
+  }
+  return [...DEFAULT_SCHEDULE_TIMES];
+}
 
 function plainText(value, maximum = 600) {
   return typeof value === 'string' ? value.slice(0, maximum) : '';
@@ -118,6 +139,40 @@ function renderGames(status) {
   elements['game-list'].replaceChildren(items);
 }
 
+function renderScheduleTimes(times) {
+  const disabled = busy || !loaded;
+  const isPreset = times.length === DEFAULT_SCHEDULE_TIMES.length &&
+    times.every((time, index) => time === DEFAULT_SCHEDULE_TIMES[index]);
+  elements['time-input'].disabled = disabled || times.length >= MAX_SCHEDULE_TIMES;
+  elements['add-time-button'].disabled = disabled || times.length >= MAX_SCHEDULE_TIMES;
+  elements['preset-times-button'].disabled = disabled || isPreset;
+  const key = JSON.stringify([times, disabled]);
+  if (key === renderedTimesKey) return;
+  renderedTimesKey = key;
+  const fragment = document.createDocumentFragment();
+  for (const slot of times) {
+    const item = document.createElement('li');
+    item.className = 'time-chip';
+    const label = document.createElement('span');
+    label.textContent = slot;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'time-remove';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', `删除 ${slot}`);
+    remove.dataset.time = slot;
+    remove.disabled = disabled || times.length <= 1;
+    remove.addEventListener('click', () => {
+      const current = normalizeScheduleTimes(snapshot.settings);
+      if (current.length <= 1) return;
+      void request('setScheduleTimes', { scheduleTimes: current.filter(value => value !== slot) });
+    });
+    item.append(label, remove);
+    fragment.append(item);
+  }
+  elements['schedule-time-list'].replaceChildren(fragment);
+}
+
 function render() {
   const status = snapshot.status || {};
   const running = Boolean(status.running) || status.state === 'running';
@@ -141,8 +196,9 @@ function render() {
       ? `下次检查：${displayTime(status.nextRunAt)}（北京时间）` : '每日定时已开启，等待安排下次检查'
     : '每日定时已关闭；开启上方开关后才会自动检查';
   elements['schedule-help'].textContent = snapshot.settings?.keepScheduleOnFailure !== false
-    ? '本轮暂停后，次日按原进度检查。验证码仍需手动完成。'
+    ? '本轮暂停后，下次检查时间自动按原进度继续。验证码仍需手动完成。'
     : '遇到登录、验证超时或领取失败时，会自动关闭每日定时。';
+  renderScheduleTimes(normalizeScheduleTimes(snapshot.settings));
   elements['run-button'].hidden = resumable;
   elements['run-button'].disabled = busy || !loaded || running || Boolean(snapshot.job);
   elements['resume-button'].hidden = !resumable;
@@ -199,6 +255,26 @@ elements['resume-button'].addEventListener('click', () => request('resume'));
 elements['stop-button'].addEventListener('click', () => request('stop'));
 elements['enabled-toggle'].addEventListener('change', event => request('setEnabled', { enabled: event.target.checked }));
 elements['keep-schedule-toggle'].addEventListener('change', event => request('setKeepScheduleOnFailure', { enabled: event.target.checked }));
+elements['add-time-button'].addEventListener('click', () => {
+  const value = plainText(elements['time-input'].value, 10).trim();
+  if (!/^([01]\d|2[0-3]):([0-5]\d)$/.test(value)) {
+    showNotice('请选择有效的北京时间（HH:MM）。');
+    return;
+  }
+  const current = normalizeScheduleTimes(snapshot.settings);
+  if (current.includes(value)) {
+    showNotice(`检查时间 ${value} 已存在。`);
+    return;
+  }
+  if (current.length >= MAX_SCHEDULE_TIMES) {
+    showNotice(`最多可设置 ${MAX_SCHEDULE_TIMES} 个检查时间。`);
+    return;
+  }
+  void request('setScheduleTimes', { scheduleTimes: [...current, value] });
+});
+elements['preset-times-button'].addEventListener('click', () => {
+  void request('setScheduleTimes', { scheduleTimes: [...DEFAULT_SCHEDULE_TIMES] });
+});
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;

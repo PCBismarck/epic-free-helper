@@ -192,3 +192,31 @@ test('live schedule changes update the next check without dismissing a failed re
   assert.match(m.el('next-run').textContent,/11.21.*23:35/);
   assert.equal(m.messages.length,0);
 });
+
+test('multi-time schedule chips render defaults without waking worker and support add, remove, and preset',async()=>{
+  const m=mount({data:{...saved,settings:{enabled:true,hour:23,minute:35}},
+    command:async message=>({ok:true,...saved,settings:{enabled:true,scheduleTimes:message.scheduleTimes}})});
+  await flush();
+  assert.equal(m.messages.length,0);
+  assert.deepEqual([...m.el('schedule-time-list').querySelectorAll('.time-chip span')].map(el=>el.textContent),['23:35']);
+  assert.equal(m.el('schedule-time-list').querySelector('.time-remove').disabled,true);
+  assert.equal(m.el('preset-times-button').disabled,false);
+
+  m.el('time-input').value='00:20';
+  m.click('add-time-button');await flush();
+  assert.deepEqual(structuredClone(m.messages[0]),{type:'setScheduleTimes',scheduleTimes:['23:35','00:20']});
+
+  m.el('time-input').value='00:20';
+  m.click('add-time-button');await flush();
+  assert.equal(m.messages.length,1);
+  assert.match(m.el('notice').textContent,/已存在/);
+
+  const removeFirst=m.el('schedule-time-list').querySelector('.time-remove');
+  assert.equal(removeFirst.disabled,false);
+  removeFirst.click();await flush();
+  assert.deepEqual(structuredClone(m.messages[1]),{type:'setScheduleTimes',scheduleTimes:['23:35']});
+
+  m.click('preset-times-button');await flush();
+  assert.deepEqual(structuredClone(m.messages[2]),{type:'setScheduleTimes',scheduleTimes:['00:20','12:00','20:00']});
+  assert.equal(m.el('preset-times-button').disabled,true);
+});
