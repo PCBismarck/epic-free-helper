@@ -11,7 +11,7 @@ export function pageAction(action, game) {
   const canonical = value => {
     try {
       const url = new URL(value);
-      const slug = url.pathname.match(/^\/(?:[a-z]{2}-[a-z]{2}\/)?p\/([a-z0-9-]+)\/?$/i)?.[1];
+      const slug = url.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?p\/([a-z0-9-]+)\/?$/i)?.[1];
       return url.protocol === 'https:' && url.hostname === 'store.epicgames.com' &&
         !url.search && !url.hash && slug ? `https://store.epicgames.com/p/${slug.toLowerCase()}` : null;
     } catch { return null; }
@@ -22,11 +22,69 @@ export function pageAction(action, game) {
     value = value.replace(/(?:\b(?:USD|EUR|GBP|CNY|RMB|JPY|HKD|TWD|CAD|AUD|KRW|INR|BRL|RUB)\b|CN¥|US\$|HK\$|NT\$|R\$|[$€£¥￥₽₩₹])/gi, '').trim();
     return /^0+(?:[.,]0{1,3})?$/.test(value);
   };
-  // Holiday Sale activity entries use a vault namespace while the product
-  // page and checkout use the real catalog namespace/offer pair. Epic exposes
-  // that pair in the same-origin Product JSON-LD; accept it only when its
-  // canonical URL and title bind it to this exact game page.
+  const validId = value => typeof value === 'string' && /^[a-z0-9-]+$/i.test(value);
+  const visibleNonStrikeText = node => {
+    if (!node) return '';
+    if (node.nodeType === 3) return node.nodeValue || '';
+    if (node.nodeType !== 1) return '';
+    if (/^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|S|DEL)$/i.test(node.tagName)) return '';
+    if (!visible(node)) return '';
+    let out = '';
+    for (const child of node.childNodes || []) {
+      const chunk = visibleNonStrikeText(child);
+      if (chunk) out += (out ? ' ' : '') + chunk;
+    }
+    return out;
+  };
+  const hasNonZeroMoney = source => {
+    const clean = String(source || '').replace(/\u00a0/g, ' ');
+    const patterns = [
+      /(?:CN¥|US\$|HK\$|NT\$|R\$|[$€£¥￥₽₩₹]|\b(?:USD|EUR|GBP|CNY|RMB|JPY|HKD|TWD|CAD|AUD|KRW|INR|BRL|RUB)\b)\s*([0-9][0-9,]*(?:[.,][0-9]{1,3})?)/gi,
+      /([0-9][0-9,]*(?:[.,][0-9]{1,3})?)\s*(?:CN¥|US\$|HK\$|NT\$|R\$|[$€£¥￥₽₩₹]|\b(?:USD|EUR|GBP|CNY|RMB|JPY|HKD|TWD|CAD|AUD|KRW|INR|BRL|RUB)\b)/gi,
+    ];
+    for (const pattern of patterns) {
+      for (const match of clean.matchAll(pattern)) {
+        if (/[1-9]/.test(match[1].replace(/[.,]/g, ''))) return true;
+      }
+    }
+    return false;
+  };
+  const hasPaymentControls = root => {
+    for (const el of root.querySelectorAll('input, select')) {
+      if (!visible(el)) continue;
+      if (el.tagName === 'SELECT') return true;
+      const type = String(el.getAttribute('type') || 'text').toLowerCase();
+      if (!['hidden', 'checkbox', 'button', 'submit'].includes(type)) return true;
+    }
+    return false;
+  };
+  const stripStoreSuffix = value => String(value || '')
+    .replace(/\s*[|\-–—]\s*(?:Epic Games Store|Epic\s*游戏商城|Epic Games).*$/i, '')
+    .trim();
+  const collectProductTitles = identity => {
+    const titles = [];
+    const push = value => {
+      const cleaned = stripStoreSuffix(value);
+      if (cleaned && !titles.some(existing => normalize(existing) === normalize(cleaned))) {
+        titles.push(cleaned.slice(0, 200));
+      }
+    };
+    if (identity?.name) push(identity.name);
+    for (const selector of ['meta[property="og:title"]', 'meta[name="twitter:title"]']) {
+      const content = document.querySelector(selector)?.getAttribute('content');
+      if (content) push(content);
+    }
+    const headings = [...document.querySelectorAll('main h1')].filter(el => visible(el) && !el.closest('[role="dialog"]'));
+    if (headings.length === 1) push(text(headings[0]));
+    return titles;
+  };
+  // Holiday Sale activity entries use a vault namespace and an English title
+  // while the localized product page and checkout use the real catalog
+  // namespace/offer pair and localized title. Epic exposes both in the
+  // same-origin Product JSON-LD; bind only to this exact canonical game URL
+  // and reject ambiguous or conflicting entries.
   const productIdentity = () => {
+    const candidates = [];
     for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
       const source = script.textContent || '';
       if (!/\bProduct\b/.test(source) || !/\bsku\b/.test(source)) continue;
@@ -41,12 +99,16 @@ export function pageAction(action, game) {
         const page = canonical(item.url || item['@id']);
         const sku = typeof item.sku === 'string' ? item.sku.trim() : '';
         const match = sku.match(/^([a-z0-9-]+):([a-z0-9-]+)$/i);
-        if (page !== canonical(location.href) || !match ||
-            !normalize(item.name).includes(normalize(game.title))) continue;
-        return { namespace: match[1], offerId: match[2] };
+        const name = typeof item.name === 'string' ? item.name.trim() : '';
+        if (page !== canonical(location.href) || !match || !name) continue;
+        candidates.push({ namespace: match[1], offerId: match[2], name });
       }
     }
-    return null;
+    const byTitle = candidates.filter(entry => normalize(entry.name).includes(normalize(game.title)));
+    const pool = byTitle.length ? byTitle : candidates;
+    const uniqueKeys = new Set(pool.map(entry => `${entry.namespace}:${entry.offerId}`));
+    if (uniqueKeys.size !== 1) return null;
+    return pool[0];
   };
   const checkoutNamespace = () => game.checkoutNamespace || game.namespace;
   const checkoutOfferIds = () => game.checkoutNamespace
@@ -87,15 +149,34 @@ export function pageAction(action, game) {
   const blocked = /one more step|please complete a security check|verify you are human|验证您是真人/i.test(body) ||
     [...document.querySelectorAll('iframe[src*="hcaptcha"], iframe[src*="recaptcha"], iframe[src*="challenges.cloudflare.com"]')].some(visible);
   if (blocked) return { challenge: true };
+  const allowedGet = /^(get|claim|claim now|get for free|free|获取|领取|免费|免费获取|免费领取)$/i;
+  const ownedPattern = /^(?:in library|in your library|owned|already owned|in der bibliothek|in bibliothek|dans la biblioth[eè]que|en la biblioteca|nella libreria|在库中|已在库中|已拥有|已在游戏库中|在游戏库中)$/i;
   const nav = document.querySelector('egs-navigation');
   const legacySelector = 'button[data-testid="purchase-cta-button"]';
   // The redesigned store removed purchase-cta-button. Match its primary
   // sidebar component without pinning a generated CSS hash; never select an
   // arbitrary Get/Gift button from a recommendation or an add-on card.
   const sidebarSelector = 'main section[class*="_sidebar_"]';
+  const hasSidebarSection = !!document.querySelector(sidebarSelector);
   const primarySelector = `${legacySelector}, ${sidebarSelector} button[class*="_sidebarBuyButton_"]`;
-  const candidates = [...document.querySelectorAll(primarySelector)]
+  let candidates = [...document.querySelectorAll(primarySelector)]
     .filter(el => visible(el) && !el.closest('[role="dialog"]'));
+  let semanticFallback = false;
+  if (candidates.length === 0 && !hasSidebarSection && canonical(location.href) === game.url) {
+    // Semantic fallback if Epic renames sidebar CSS modules altogether:
+    // require a sole visible Get/Owned primary button inside <main> outside
+    // recommendation articles and dialogs.
+    const fallbackButtons = [...document.querySelectorAll('main button')]
+      .filter(el => visible(el) && !el.closest('[role="dialog"], article'))
+      .filter(el => {
+        const label = text(el);
+        return allowedGet.test(label) || ownedPattern.test(label);
+      });
+    if (fallbackButtons.length === 1) {
+      candidates = fallbackButtons;
+      semanticFallback = true;
+    }
+  }
   const button = candidates.length === 1 ? candidates[0] : null;
   const sidebar = button?.closest(sidebarSelector);
   const freeTexts = new Set();
@@ -106,6 +187,22 @@ export function pageAction(action, game) {
     // The original price, sale description, gift and DLC prices cannot prove
     // this game's current price. Missing or ambiguous evidence fails closed.
     if (prices.length === 1) freeTexts.add(text(prices[0]));
+  } else if (semanticFallback && button) {
+    let scope = button.parentElement;
+    for (let depth = 0; scope && depth < 5; depth++, scope = scope.parentElement) {
+      if (scope.tagName === 'BODY' || scope.tagName === 'MAIN' || text(scope).length > 800) break;
+      const scopeText = visibleNonStrikeText(scope);
+      if (hasNonZeroMoney(scopeText)) {
+        freeTexts.clear();
+        break;
+      }
+      for (const el of scope.querySelectorAll('span, div, p')) {
+        if (!el.children.length && visible(el) && !el.closest('s, del, button') && zero(text(el))) {
+          freeTexts.add(text(el));
+        }
+      }
+      if (freeTexts.size > 0) break;
+    }
   } else {
     let scope = button?.parentElement;
     for (let depth = 0; scope && depth < 6; depth++, scope = scope.parentElement) {
@@ -118,23 +215,45 @@ export function pageAction(action, game) {
       }
     }
   }
+  const gateButtons = !button && canonical(location.href) === game.url &&
+    /may contain content not appropriate|mature content|age gate|不适合所有年龄|成人内容|可能包含成人/i.test(body)
+    ? [...document.querySelectorAll('button')].filter(el => visible(el) && !el.disabled &&
+        el.getAttribute('aria-disabled') !== 'true' && !el.closest('[role="dialog"]') &&
+        /^(?:continue|继续|view page|查看页面|confirm|确认)$/i.test(text(el)))
+    : [];
+  const ageGateButton = gateButtons.length === 1 ? gateButtons[0] : null;
+  if (action === 'dismiss_gate') {
+    if (!ageGateButton) return { dismissed: false };
+    ageGateButton.click();
+    return { dismissed: true };
+  }
   const evidence = {
     url: safeUrl.href, cta: text(button), ready: !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true',
     loggedIn: nav?.getAttribute('isloggedin') || null, freeTexts: [...freeTexts],
     productIssue: candidates.length > 1 ? 'ambiguous_product_button' : !button ? 'missing_product_button' : null,
     needsLogin: /\/id\/login|\/login(?:\/|$)/i.test(location.pathname),
+    ...(ageGateButton ? { ageGate: true } : {}),
   };
   const identity = canonical(location.href) === game.url ? productIdentity() : null;
-  if (identity) evidence.productIdentity = identity;
-  const allowedGet = /^(get|claim|claim now|get for free|free|获取|领取|免费|免费获取|免费领取)$/i;
+  const productTitles = canonical(location.href) === game.url ? collectProductTitles(identity) : [];
+  if (identity) {
+    evidence.productIdentity = { namespace: identity.namespace, offerId: identity.offerId };
+    evidence.productTitle = identity.name;
+  }
+  if (productTitles.length) evidence.productTitles = productTitles;
   if (action === 'get') {
     if (canonical(location.href) !== game.url || evidence.loggedIn !== 'true') return { refused: true, needsLogin: evidence.loggedIn === 'false' };
-    const owned = /^(?:in library|in your library|owned|already owned|in der bibliothek|in bibliothek|dans la biblioth[eè]que|en la biblioteca|nella libreria|在库中|已在库中|已拥有|已在游戏库中|在游戏库中)$/i;
-    if (owned.test(evidence.cta)) return { owned: true };
+    if (ownedPattern.test(evidence.cta)) return { owned: true };
     if (!evidence.ready ||
         !allowedGet.test(evidence.cta) || !evidence.freeTexts.some(zero)) return { refused: true };
     button.click();
-    return { clicked: true, ...(identity ? { productIdentity: identity } : {}) };
+    return {
+      clicked: true,
+      ...(identity ? {
+        productIdentity: { namespace: identity.namespace, offerId: identity.offerId },
+        productTitle: identity.name,
+      } : {}),
+    };
   }
   // Restrict root-document checkout to a visible dialog. In child frames,
   // only an Epic HTTPS origin and a matching game title can supply an order.
@@ -153,9 +272,18 @@ export function pageAction(action, game) {
       if (match) totals.push(match[1] || lines[index + 1] || '');
     }
     const totalText = totals.map(value => `Total\n${value}`).join('\n');
-    let matchesTitle = !!normalize(game.title) && normalize(text(order)).includes(normalize(game.title));
-    let verified = matchesTitle && totals.length > 0 && totals.every(zero);
-    evidence.order = { kind: 'total', matchesTitle, totalText };
+    const nonZeroAmount = hasNonZeroMoney(visibleNonStrikeText(order));
+    const paymentControls = hasPaymentControls(order);
+    const allowedTitles = [game.title, ...(Array.isArray(game.allowedTitles) ? game.allowedTitles : [])]
+      .map(normalize).filter(Boolean);
+    const orderNorm = normalize(text(order));
+    let matchesTitle = allowedTitles.some(titleNorm => orderNorm.includes(titleNorm));
+    let verified = !nonZeroAmount && !paymentControls && matchesTitle && totals.length > 0 && totals.every(zero);
+    evidence.order = {
+      kind: 'total', matchesTitle, totalText,
+      ...(nonZeroAmount ? { hasNonZeroAmount: true } : {}),
+      ...(paymentControls ? { hasPaymentControls: true } : {}),
+    };
     // Captured Windows zh-CN checkout: one adjacent title/price pair, a
     // free-content heading, and "添加到库". There is no Total row. Bind the
     // exception to the exact free-checkout URL and sole API offer, then
@@ -168,7 +296,7 @@ export function pageAction(action, game) {
         !url.username && !url.password && !url.port && url.pathname === '/purchase' &&
         names.every(name => allowedNames.has(name)) &&
         new Set(names).size === names.length && url.searchParams.getAll('offers').length === 1 &&
-        /^[a-z0-9-]+$/i.test(game.namespace || '') && /^[a-z0-9-]+$/i.test(game.id || '') &&
+        validId(game.namespace) && validId(game.id) &&
         (() => {
           const offer = url.searchParams.get('offers');
           const prefix = `1-${checkoutNamespace()}-`;
@@ -200,10 +328,13 @@ export function pageAction(action, game) {
           }
         } catch { /* Unrecognized initialization data cannot authorize an order. */ }
         const allowedOfferIds = checkoutOfferIds();
-        matchesOffer = identity?.tokenBound === true && identity.namespace === checkoutNamespace() &&
-          allowedOfferIds.has(identity.offerId) && identity.quantity === 1;
+        const allowVaultFallback = game.isHolidayVault === true && !validId(game.checkoutNamespace);
+        const identityValid = allowVaultFallback
+          ? validId(identity?.namespace) && validId(identity?.offerId)
+          : identity?.namespace === checkoutNamespace() && allowedOfferIds.has(identity?.offerId);
+        matchesOffer = identity?.tokenBound === true && identityValid && identity.quantity === 1;
       }
-      const itemCards = [...order.querySelectorAll('div')].flatMap(el => {
+      let itemCards = [...order.querySelectorAll('div')].flatMap(el => {
         const children = [...el.children];
         const content = children.filter(child => text(child));
         const decorations = children.filter(child => !text(child));
@@ -219,17 +350,38 @@ export function pageAction(action, game) {
             itemLines.length !== 2 || text(content[0]) !== itemLines[0] || text(content[1]) !== itemLines[1]) return [];
         return [{ titleText: text(content[0]), priceText: text(content[1]) }];
       });
-      matchesTitle = itemCards.length === 1 && !!normalize(game.title) &&
-        normalize(itemCards[0].titleText) === normalize(game.title);
+      if (itemCards.length === 0) {
+        // Semantic fallback for redesigned free-checkout cards that wrap the
+        // title or price in nested elements (<p>/<h3>/<div>) alongside a cover image.
+        const semanticCards = [...order.querySelectorAll('div, section, article')].filter(el => {
+          if (!visible(el) || !el.querySelector('img') || el.querySelector('a,button,input,select,textarea')) return false;
+          const leaves = [...el.querySelectorAll('*')].filter(node =>
+            !node.children.length && visible(node) && !node.closest('s, del') && text(node));
+          return leaves.length === 2 && /[0-9]/.test(text(leaves[1]));
+        }).filter((el, _, all) => !all.some(other => other !== el && el.contains(other)));
+        itemCards = semanticCards.map(el => {
+          const leaves = [...el.querySelectorAll('*')].filter(node =>
+            !node.children.length && visible(node) && !node.closest('s, del') && text(node));
+          return { titleText: text(leaves[0]), priceText: text(leaves[1]) };
+        });
+      }
+      const allowedTitleSet = new Set(allowedTitles);
+      matchesTitle = itemCards.length === 1 && allowedTitleSet.has(normalize(itemCards[0].titleText));
       const itemPriceText = itemCards.length === 1 ? itemCards[0].priceText : '';
-      const hasFreeContent = [...order.querySelectorAll('h5')].some(el => visible(el) &&
-        normalize(text(el)) === normalize('这是免费内容。添加到库即可开始体验。'));
+      const freeNoticePattern = /(?:这是免费内容|免费内容.*添加到库|this is free content|free content.*add to library|dies sind kostenlose inhalte|ce contenu est gratuit|este contenido es gratuito|questo contenuto è gratuito|これは無料コンテンツ)/i;
+      const hasFreeContent = [...order.querySelectorAll('h1,h2,h3,h4,h5,h6,p,span,div')].some(el => {
+        if (!visible(el) || el.closest('button')) return false;
+        const label = text(el);
+        return label.length > 0 && label.length <= 120 && freeNoticePattern.test(label);
+      });
       const addButtons = [...order.querySelectorAll('button')].filter(el => visible(el) &&
-        !el.disabled && el.getAttribute('aria-disabled') !== 'true' && /^(添加到库|add to library)$/i.test(text(el)));
-      verified = matchesOffer && matchesTitle && hasFreeContent && addButtons.length === 1 &&
+        !el.disabled && el.getAttribute('aria-disabled') !== 'true' && /^(添加到库|添加至游戏库|添加到游戏库|add to library|zur bibliothek hinzufügen)$/i.test(text(el)));
+      verified = !nonZeroAmount && !paymentControls && matchesOffer && matchesTitle && hasFreeContent && addButtons.length === 1 &&
         addButtons[0] === submit && /[0-9]/.test(itemPriceText) && zero(itemPriceText) && totals.every(zero);
       evidence.order = { kind: 'free_checkout', matchesTitle, checkoutUrl: safeUrl.href,
         itemPriceText, hasFreeContent: hasFreeContent && addButtons.length === 1 && addButtons[0] === submit, totalText,
+        ...(nonZeroAmount ? { hasNonZeroAmount: true } : {}),
+        ...(paymentControls ? { hasPaymentControls: true } : {}),
         ...(url.pathname === '/checkout' ? { identity: identity || null } : {}) };
     }
     if (action === 'submit') {
@@ -291,12 +443,26 @@ async function localizedCheckoutGame(game, order) {
 export async function claimGame(tabId, game, isCancelled = () => false, onProgress = async () => {}, resumeStage = null) {
   const attention = reason => ({ status: 'needs_attention', reason });
   const rememberProductIdentity = state => {
+    let changed = false;
     const identity = state?.productIdentity;
-    if (!identity || !/^[a-z0-9-]+$/i.test(identity.namespace || '') ||
-        !/^[a-z0-9-]+$/i.test(identity.offerId || '')) return false;
-    game.checkoutNamespace = identity.namespace;
-    game.checkoutOfferIds = [identity.offerId];
-    return true;
+    if (identity && /^[a-z0-9-]+$/i.test(identity.namespace || '') &&
+        /^[a-z0-9-]+$/i.test(identity.offerId || '')) {
+      game.checkoutNamespace = identity.namespace;
+      game.checkoutOfferIds = [identity.offerId];
+      changed = true;
+    }
+    const candidates = [
+      ...(typeof state?.productTitle === 'string' ? [state.productTitle] : []),
+      ...(Array.isArray(state?.productTitles) ? state.productTitles : []),
+    ].map(value => String(value || '').trim().slice(0, 200)).filter(Boolean);
+    if (candidates.length) {
+      const existing = Array.isArray(game.productTitles) ? game.productTitles : [];
+      const merged = [...new Set([...existing, ...candidates])].slice(0, 6);
+      game.productTitle = game.productTitle || merged[0];
+      game.productTitles = merged;
+      changed = true;
+    }
+    return changed;
   };
   const check = () => { if (isCancelled()) throw new Error('cancelled'); };
   const progress = async (note, stage) => {
@@ -321,7 +487,7 @@ export async function claimGame(tabId, game, isCancelled = () => false, onProgre
     if (!frame?.documentId) throw new Error('missing_document_id');
     if (expectedDocumentId && frame.documentId !== expectedDocumentId) throw new Error('document_changed');
     if (!/^https:\/\/(?:[a-z0-9-]+\.)*epicgames\.com\//i.test(frame.url || '')) throw new Error('untrusted_page');
-    if (action !== 'inspect') {
+    if (action === 'get' || action === 'submit') {
       const root = frameId === 0 ? frame : await frameAt();
       if (root?.documentId !== productDocumentId || canonicalProductUrl(root?.url) !== game.url) return { refused: true };
     }
@@ -345,6 +511,7 @@ export async function claimGame(tabId, game, isCancelled = () => false, onProgre
     let sawOwned = false;
     let loggedOut = false;
     let lastState = null;
+    const dismissedGates = new Set();
     while (Date.now() < deadline) {
       check();
       let state = null;
@@ -365,6 +532,15 @@ export async function claimGame(tabId, game, isCancelled = () => false, onProgre
       }
       lastState = state;
       if (state?.challenge || state?.needsLogin) return state;
+      if (state?.ageGate && state.loggedIn === 'true' && !dismissedGates.has(state.documentId)) {
+        dismissedGates.add(state.documentId);
+        try { await read(0, 'dismiss_gate', state.documentId); } catch (error) {
+          if (!isNavigationReadError(error)) throw error;
+        }
+        stable = null;
+        await delay(750);
+        continue;
+      }
       if (!state || canonicalProductUrl(state.url) !== game.url) {
         stable = null;
         loggedOut = false;
@@ -464,6 +640,7 @@ export async function claimGame(tabId, game, isCancelled = () => false, onProgre
       }
       if (state.needsLogin) throw new Error('needs_login');
       if (!state.challenge && canonicalProductUrl(state.url) !== game.url) return attention('结账发生未识别跳转，请在标签页查看');
+      if (!state.challenge) rememberProductIdentity(state);
       // Keep inspecting checkout frames after the one allowed submission.
       // A challenge may appear there after clicking Add to Library and
       // must be checked before any ownership reload erases the checkout.
@@ -515,6 +692,18 @@ export async function claimGame(tabId, game, isCancelled = () => false, onProgre
             catch { check(); return attention('无法从官方列表确认当前语言的商品名称，已停止'); }
             check();
             if (!orderGame) return attention('商品名称未匹配当前语言的官方周免记录，已停止');
+            // Holiday Sale vault entries often keep an English title even in
+            // localized freeGamesPromotions responses; fall back to the official
+            // titles bound from this exact canonical product page (JSON-LD / og:title / h1).
+            const normalizeTitle = value => String(value || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+            const pageTitles = [
+              ...(typeof game.productTitle === 'string' ? [game.productTitle] : []),
+              ...(Array.isArray(game.productTitles) ? game.productTitles : []),
+            ].filter(title => normalizeTitle(title) && normalizeTitle(title) !== normalizeTitle(game.title));
+            if (normalizeTitle(orderGame.title) === normalizeTitle(game.title) &&
+                (game.checkoutNamespace || game.isHolidayVault) && pageTitles.length) {
+              orderGame = { ...orderGame, title: pageTitles[0], allowedTitles: [...new Set(pageTitles)] };
+            }
             try { checkout = await read(frame.frameId, 'inspect', checkout.documentId, orderGame); }
             catch (error) {
               if (!isNavigationReadError(error)) throw error;

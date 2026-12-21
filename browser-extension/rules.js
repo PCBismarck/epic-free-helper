@@ -6,7 +6,7 @@ export function canonicalProductUrl(value) {
     const url = new URL(value);
     if (url.protocol !== 'https:' || url.hostname !== 'store.epicgames.com'
         || url.username || url.password || url.port || url.search || url.hash) return null;
-    const match = url.pathname.match(/^\/(?:[a-z]{2}-[A-Z]{2}\/)?p\/([a-z0-9][a-z0-9-]*)\/?$/i);
+    const match = url.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?p\/([a-z0-9][a-z0-9-]*)\/?$/i);
     return match ? `https://store.epicgames.com/p/${match[1].toLowerCase()}` : null;
   } catch { return null; }
 }
@@ -84,6 +84,7 @@ export function selectWeeklyPcGames(payload, now = Date.now()) {
       title: item.title.trim(), url, id: item.id, namespace: item.namespace,
       start: current.startDate, end: current.endDate,
       originalPrice: price.originalPrice, discountPrice: 0,
+      ...(isHolidayVaultOffer ? { isHolidayVault: true } : {}),
     };
     const itemOfferIds = (item.items || [])
       .filter(offer => offer?.namespace === item.namespace && validOfferId(offer.id))
@@ -127,8 +128,25 @@ export function isVerifiedZeroCheckout(order, game) {
   return checkoutFailureReason(order, game) === null;
 }
 
+export function hasNonZeroMoneyText(text) {
+  const source = String(text || '').replace(/\u00a0/g, ' ');
+  const patterns = [
+    /(?:CN¥|US\$|HK\$|NT\$|R\$|[$€£¥￥₽₩₹]|\b(?:USD|EUR|GBP|CNY|RMB|JPY|HKD|TWD|CAD|AUD|KRW|INR|BRL|RUB)\b)\s*([0-9][0-9,]*(?:[.,][0-9]{1,3})?)/gi,
+    /([0-9][0-9,]*(?:[.,][0-9]{1,3})?)\s*(?:CN¥|US\$|HK\$|NT\$|R\$|[$€£¥￥₽₩₹]|\b(?:USD|EUR|GBP|CNY|RMB|JPY|HKD|TWD|CAD|AUD|KRW|INR|BRL|RUB)\b)/gi,
+  ];
+  for (const pattern of patterns) {
+    for (const match of source.matchAll(pattern)) {
+      const digits = match[1].replace(/[.,]/g, '');
+      if (/[1-9]/.test(digits)) return true;
+    }
+  }
+  return false;
+}
+
 export function checkoutFailureReason(order, game) {
   if (!order) return '尚未识别结账订单';
+  if (order.hasNonZeroAmount === true) return '结账页检测到非零金额，已拒绝提交';
+  if (order.hasPaymentControls === true) return '结账页出现付款方式或付费输入项，已拒绝提交';
   if (order.kind === undefined || order.kind === 'total') {
     if (!order.matchesTitle) return '结账商品名称与当前游戏不一致';
     return hasZeroCheckoutTotal(order.totalText) ? null : '结账总额缺失或不是零元';
@@ -155,8 +173,13 @@ export function checkoutFailureReason(order, game) {
       // the same document, avoiding checkout credentials in evidence/logs.
       if (names.some(name => name !== 'locale')) return '结账地址包含未识别参数';
       if (order.identity?.tokenBound !== true) return '新版结账缺少可核验的商品身份数据';
-      if (order.identity.namespace !== offerIdentityNamespace(game) || !offerIdentityIds(game).has(order.identity.offerId) ||
-          order.identity.quantity !== 1) return '结账商品编号或数量与当前周免不一致';
+      const allowVaultFallback = game?.isHolidayVault === true && !validOfferId(game?.checkoutNamespace);
+      const validIdentityShape = validOfferId(order.identity.namespace) && validOfferId(order.identity.offerId);
+      const identityMatches = allowVaultFallback
+        ? validIdentityShape
+        : order.identity.namespace === offerIdentityNamespace(game) &&
+          offerIdentityIds(game).has(order.identity.offerId);
+      if (!identityMatches || order.identity.quantity !== 1) return '结账商品编号或数量与当前周免不一致';
     }
   } catch { return '结账地址无法识别'; }
   if (!order.matchesTitle) return '结账商品名称与当前游戏不一致';

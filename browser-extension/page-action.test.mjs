@@ -98,6 +98,36 @@ test('product JSON-LD supplies the real Holiday Sale checkout identity', t => {
   assert.equal(checkoutFailureReason(order, bound), null);
 });
 
+test('localized Holiday Sale product JSON-LD supplies catalog identity and localized title when sole match on canonical URL', t => {
+  const game = { ...GAME, title: 'Demonic Mahjong', url: 'https://store.epicgames.com/p/demonic-mahjong-b2778d' };
+  const localizedUrl = 'https://store.epicgames.com/zh-CN/p/demonic-mahjong-b2778d';
+  const markup = `<egs-navigation isloggedin="true"></egs-navigation><div>
+    <button data-testid="purchase-cta-button">获取</button><span data-testid="price">免费</span></div>
+    <script type="application/ld+json">${JSON.stringify({
+      '@type': 'Product', url: localizedUrl, name: '我在地府打麻将', sku: 'catalog-ns:catalog-offer',
+    })}</script>`;
+  const page = fixture(t, { game, url: localizedUrl, markup });
+  const inspected = page.inspect();
+  assert.deepEqual(inspected.productIdentity, { namespace: 'catalog-ns', offerId: 'catalog-offer' });
+  assert.equal(inspected.productTitle, '我在地府打麻将');
+  const clicked = page.get();
+  assert.deepEqual(clicked.productIdentity, { namespace: 'catalog-ns', offerId: 'catalog-offer' });
+  assert.equal(clicked.productTitle, '我在地府打麻将');
+});
+
+test('ambiguous product JSON-LD with conflicting SKUs for the same canonical URL is rejected', t => {
+  const game = { ...GAME, title: 'Demonic Mahjong', url: 'https://store.epicgames.com/p/demonic-mahjong-b2778d' };
+  const localizedUrl = 'https://store.epicgames.com/zh-CN/p/demonic-mahjong-b2778d';
+  const markup = `<egs-navigation isloggedin="true"></egs-navigation><div>
+    <button data-testid="purchase-cta-button">获取</button><span data-testid="price">免费</span></div>
+    <script type="application/ld+json">${JSON.stringify([
+      { '@type': 'Product', url: localizedUrl, name: '我在地府打麻将', sku: 'catalog-ns:offer-a' },
+      { '@type': 'Product', url: localizedUrl, name: '我在地府打麻将 豪华版', sku: 'catalog-ns:offer-b' },
+    ])}</script>`;
+  const page = fixture(t, { game, url: localizedUrl, markup });
+  assert.equal(page.inspect().productIdentity, undefined);
+});
+
 function tokenFixture(t, options = {}) {
   return fixture(t, { url: TOKEN_URL, ...options, extra: (options.init ?? TOKEN_INIT) + (options.extra ?? '') });
 }
@@ -470,3 +500,78 @@ for (const [title, valid] of [['Mindcop', false], ['心灵警探', true], ['心�
     assert.equal(page.clicks(), valid ? 1 : 0);
   });
 }
+
+test('global anti-charge scanner vetoes any visible nonzero currency amount or payment control while allowing strikethrough prices and checkboxes', t => {
+  const withFee = tokenFixture(t, { extra: '<p>服务费 ¥3.00</p>' });
+  assert.equal(withFee.inspect().order.hasNonZeroAmount, true);
+  assert.match(checkoutFailureReason(withFee.inspect().order, GAME), /非零金额/);
+  assert.notEqual(withFee.submit().clicked, true);
+  assert.equal(withFee.clicks(), 0);
+
+  const withCardInput = tokenFixture(t, { extra: '<input type="text" autocomplete="cc-number">' });
+  assert.equal(withCardInput.inspect().order.hasPaymentControls, true);
+  assert.match(checkoutFailureReason(withCardInput.inspect().order, GAME), /付款方式/);
+  assert.notEqual(withCardInput.submit().clicked, true);
+  assert.equal(withCardInput.clicks(), 0);
+
+  const withStrikeAndOptIn = tokenFixture(t, { extra: '<div><s>¥53.00</s><label><input type="checkbox"> 接收资讯</label></div>' });
+  assert.equal(isVerifiedZeroCheckout(withStrikeAndOptIn.inspect().order, GAME), true);
+  assert.deepEqual(withStrikeAndOptIn.submit(), { clicked: true });
+});
+
+test('resilient free-checkout accepts English notices and wrapped card markup without losing zero-price enforcement', t => {
+  const card = '<div><div><img src="https://cdn1.epicgames.com/cover.png" alt="Luftrausers"></div><div><h3>Luftrausers</h3><div><p>$0.00</p></div></div></div>';
+  const page = tokenFixture(t, {
+    card,
+    notice: 'This is free content. Add to library to get started.',
+    button: 'Add to Library',
+  });
+  assert.equal(isVerifiedZeroCheckout(page.inspect().order, GAME), true);
+  assert.deepEqual(page.submit(), { clicked: true });
+});
+
+test('Holiday Sale vault checkout without JSON-LD still enforces token binding, single quantity, zero price and exact title', t => {
+  const vaultGame = { ...GAME, isHolidayVault: true, title: '我在地府打麻将', namespace: 'vault-ns', id: 'vault-id' };
+  const init = TOKEN_INIT.replace(GAME.namespace, 'real-catalog-ns').replace(GAME.id, 'real-catalog-offer');
+  const valid = tokenFixture(t, { game: vaultGame, title: '我在地府打麻将', init });
+  assert.equal(isVerifiedZeroCheckout(valid.inspect().order, vaultGame), true);
+  assert.deepEqual(valid.submit(), { clicked: true });
+
+  const paid = tokenFixture(t, { game: vaultGame, title: '我在地府打麻将', amount: '¥1.00', init });
+  assert.equal(isVerifiedZeroCheckout(paid.inspect().order, vaultGame), false);
+  assert.notEqual(paid.submit().clicked, true);
+
+  const wrongTitle = tokenFixture(t, { game: vaultGame, title: '其他游戏', init });
+  assert.equal(isVerifiedZeroCheckout(wrongTitle.inspect().order, vaultGame), false);
+  assert.notEqual(wrongTitle.submit().clicked, true);
+});
+
+test('semantic product fallback works if Epic renames sidebar CSS modules while refusing nonzero prices', t => {
+  const markup = `<egs-navigation isloggedin="true"></egs-navigation>
+    <meta property="og:title" content="我在地府打麻将 | Epic游戏商城">
+    <main><h1>我在地府打麻将</h1><section class="new-buy-box"><div><s>¥48.00</s><span>免费</span><button>获取</button></div></section></main>`;
+  const page = fixture(t, { root: true, url: GAME.url, markup });
+  assert.deepEqual(page.inspect().productTitles, ['我在地府打麻将']);
+  assert.equal(page.get().clicked, true);
+  assert.equal(page.clicks(), 1);
+
+  const paidMarkup = markup.replace('<span>免费</span>', '<span>¥19.00</span>');
+  const paidPage = fixture(t, { root: true, url: GAME.url, markup: paidMarkup });
+  assert.equal(paidPage.get().refused, true);
+  assert.equal(paidPage.clicks(), 0);
+});
+
+test('mature content age gate is detected on canonical product page and dismissed on explicit action', t => {
+  const markup = `<egs-navigation isloggedin="true"></egs-navigation>
+    <main><div>该游戏可能包含不适合所有年龄段的内容。</div><button>继续</button></main>`;
+  const page = fixture(t, { root: true, url: GAME.url, markup });
+  assert.equal(page.inspect().ageGate, true);
+  assert.equal(page.clicks(), 0);
+  // Simulate dismiss_gate via pageAction directly
+  const dismissed = runInNewContext(`(${pageAction.toString()})('dismiss_gate', game)`, {
+    game: GAME, URL, document: page.document, window: globalThis.window, location: globalThis.location,
+    getComputedStyle: globalThis.getComputedStyle,
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(dismissed)), { dismissed: true });
+  assert.equal(page.clicks(), 1);
+});

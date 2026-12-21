@@ -142,6 +142,8 @@ function harness(t, options = {}) {
           h.submitAttempts++;
           result = options.submitResult || { clicked: true };
           if (result.clicked) h.submitClicks++;
+        } else if (action === 'dismiss_gate') {
+          result = { dismissed: true };
         } else {
           assert.equal(action, 'inspect');
           result = options.inspect ? options.inspect(h, frameId, defaultInspect, game) : defaultInspect(frameId);
@@ -166,7 +168,8 @@ function harness(t, options = {}) {
       },
     },
   };
-  h.run = () => claimGame(TAB_ID, GAME, () => h.cancelled, options.progress, options.resumeStage ?? null);
+  const runGame = options.game ? { ...options.game } : { ...GAME };
+  h.run = () => claimGame(TAB_ID, runGame, () => h.cancelled, options.progress, options.resumeStage ?? null);
   return h;
 }
 
@@ -937,6 +940,89 @@ test('price changes while resolving the localized title are rejected by the fres
       itemPriceText: expectedGame.title === LOCAL_TITLE ? '¥1.00' : '¥0.00' }) : fallback(frameId) }));
   assert.equal((await h.run()).status, 'needs_attention');
   assert.equal(h.submitAttempts, 0);
+});
+
+test('localized Holiday Sale vault checkout uses same-origin Product JSON-LD title when promotions locale stays English', async t => {
+  const game = { ...GAME, originalPrice: 0 };
+  const h = harness(t, {
+    game,
+    localized: async () => ({ ok: true, json: async () => apiPayload() }),
+    inspect: (state, frameId, fallback, expectedGame) => {
+      if (frameId === 0) {
+        return {
+          ...fallback(0),
+          productIdentity: { namespace: 'catalog-ns', offerId: 'catalog-offer' },
+          productTitle: LOCAL_TITLE,
+        };
+      }
+      return tokenCheckoutOrder({
+        matchesTitle: expectedGame.title === LOCAL_TITLE,
+        identity: { namespace: 'catalog-ns', offerId: 'catalog-offer', quantity: 1, tokenBound: true },
+      });
+    },
+  });
+  assert.deepEqual(await h.run(), { status: 'claimed' });
+  assert.equal(h.submitAttempts, 1);
+  assert.equal(h.injections.find(x => x.action === 'submit').title, LOCAL_TITLE);
+});
+
+test('resuming a paused checkout refreshes Product JSON-LD identity and localized title from the retained product frame', async t => {
+  const game = { ...GAME, originalPrice: 0 };
+  const h = harness(t, {
+    game,
+    resumeStage: 'checkout',
+    localized: async () => ({ ok: true, json: async () => apiPayload() }),
+    inspect: (state, frameId, fallback, expectedGame) => {
+      if (frameId === 0) {
+        return {
+          ...fallback(0),
+          productIdentity: { namespace: 'catalog-ns', offerId: 'catalog-offer' },
+          productTitle: LOCAL_TITLE,
+        };
+      }
+      return tokenCheckoutOrder({
+        matchesTitle: expectedGame.title === LOCAL_TITLE,
+        identity: { namespace: 'catalog-ns', offerId: 'catalog-offer', quantity: 1, tokenBound: true },
+      });
+    },
+  });
+  assert.equal((await h.run()).status, 'claimed');
+  assert.equal(h.getClicks, 0);
+  assert.equal(h.submitAttempts, 1);
+});
+
+test('Holiday Sale vault game without JSON-LD resolves localized title from productTitles and claims safely', async t => {
+  const game = { ...GAME, originalPrice: 0, isHolidayVault: true };
+  const h = harness(t, {
+    game,
+    localized: async () => ({ ok: true, json: async () => apiPayload() }),
+    inspect: (state, frameId, fallback, expectedGame) => {
+      if (frameId === 0) {
+        return { ...fallback(0), productTitles: [LOCAL_TITLE] };
+      }
+      return tokenCheckoutOrder({
+        matchesTitle: Boolean(expectedGame.title === LOCAL_TITLE || expectedGame.allowedTitles?.includes(LOCAL_TITLE)),
+        identity: { namespace: 'real-catalog-ns', offerId: 'real-catalog-offer', quantity: 1, tokenBound: true },
+      });
+    },
+  });
+  assert.deepEqual(await h.run(), { status: 'claimed' });
+  assert.equal(h.submitAttempts, 1);
+});
+
+test('mature content age gate is dismissed once during product page wait before claiming', async t => {
+  let dismissed = false;
+  const h = harness(t, {
+    initial: () => dismissed ? product() : { url: GAME.url, cta: '', ready: false, loggedIn: 'true', freeTexts: [], ageGate: true },
+    injectionError: (state, action) => {
+      if (action === 'dismiss_gate') dismissed = true;
+      return null;
+    },
+  });
+  assert.equal((await h.run()).status, 'claimed');
+  assert.equal(dismissed, true);
+  assert.equal(h.getClicks, 1);
+  assert.equal(h.submitClicks, 1);
 });
 
 test('final eligibility recheck still blocks an offer that became paid after localized matching', async t => {
